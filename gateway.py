@@ -481,9 +481,7 @@ async def inbound(request:Request):
                 value=change.get('value',{})
                 if not os.getenv('META_PHONE_ID') or value.get('metadata',{}).get('phone_number_id')!=os.getenv('META_PHONE_ID'):
                     continue
-                for m in value.get('messages',[]):
-                    if c.execute('INSERT OR IGNORE INTO inbox VALUES(?,unixepoch(),?)',(m['id'],cipher.encrypt(json.dumps(m).encode()))).rowcount:
-                        c.execute("INSERT INTO events(ts,client,job,state) VALUES(unixepoch(),?,?,'received')",(os.getenv('INBOX_CLIENT','default'),m['id']))
+                import_meta(c,value,change.get('field'))
                 for s in value.get('statuses',[]):
                     new=s['status']
                     row=c.execute("""SELECT id,state FROM jobs WHERE route='cloud' AND (provider=? OR
@@ -497,21 +495,21 @@ async def inbound(request:Request):
                         c.execute('UPDATE jobs SET state=?,provider=?,payload=NULL WHERE id=?',(new,s['id'],row['id']))
     return {'ok':True}
 
-def inbox_rows(c):
-    return [json.loads(cipher.decrypt(r[0])) for r in c.execute('SELECT data FROM inbox ORDER BY rowid DESC LIMIT 100')]
+def inbox_rows(c,before=0):
+    return [json.loads(cipher.decrypt(r[0])) for r in c.execute('SELECT data FROM inbox WHERE (?=0 OR rowid<?) ORDER BY rowid DESC LIMIT 100',(before,before))]
 
 @app.get('/v1/inbox')
-def inbox(x_api_key:str=Header()):
+def inbox(x_api_key:str=Header(),before_id:str=""):
     with db() as c:
         if client(c,x_api_key)[0]!=os.getenv('INBOX_CLIENT','default'):
             raise HTTPException(403)
-        return inbox_rows(c)
+        return inbox_rows(c,cursor(c,before_id))
 
 @app.get('/admin/inbox')
-def admin_inbox(x_admin_key:str=Header()):
+def admin_inbox(x_admin_key:str=Header(),before_id:str=""):
     authorize(x_admin_key)
     with db() as c:
-        return inbox_rows(c)
+        return inbox_rows(c,cursor(c,before_id))
 
 @app.get('/admin/debug')
 def debug(x_admin_key:str=Header()):
@@ -548,3 +546,128 @@ def send_admin(m:Compose,x_admin_key:str=Header()):
                   channel='support',external_ref='console-'+m.ref))
         log(c,actor,'queue '+m.route+' '+job['id'])
         return job
+
+def cursor(c,mid):
+    if not mid:
+        return 0
+    row=c.execute('SELECT rowid FROM inbox WHERE id=?',(mid,)).fetchone()
+    if not row:
+        raise HTTPException(410,'Cursor expired. Refresh the inbox.')
+    return row[0]
+
+def record(c,msg,event):
+    if not msg.get('id'):
+        return 0
+    data=cipher.encrypt(json.dumps(msg,ensure_ascii=False).encode())
+    added=c.execute('INSERT OR IGNORE INTO inbox VALUES(?,unixepoch(),?)',(msg['id'],data)).rowcount
+    if added and event:
+        c.execute("INSERT INTO events(ts,client,job,state) VALUES(unixepoch(),?,?,?)",
+                  (os.getenv('INBOX_CLIENT','default'),msg['id'],event))
+    return added
+
+def import_meta(c,value,field):
+    for msg in value.get('messages',[]):
+        record(c,dict(msg,source='meta',direction='incoming',peer=msg.get('from') or msg.get('from_user_id')),'received')
+    for msg in value.get('message_echoes',[]):
+        record(c,dict(msg,source='echo',direction='outgoing',peer=msg.get('to') or msg.get('to_user_id')),'echo')
+    if field!='history':
+        return
+    number=re.sub('[^0-9]','',value['metadata'].get('display_phone_number',''))
+    for part in value.get('history',[]):
+        if part.get('errors'):
+            save(c,'history_error',str(part['errors'][0].get('code','unknown')))
+            continue
+        for thread in part.get('threads',[]):
+            context=thread.get('context') or {}
+            peer=thread.get('id') or context.get('wa_id') or context.get('user_id')
+            if not peer:
+                continue
+            for msg in thread.get('messages',[]):
+                sender=msg.get('from') or msg.get('from_user_id')
+                direction='incoming' if sender==peer else ('outgoing' if number and sender==number else 'unknown')
+                record(c,dict(msg,source='history',peer=peer,direction=direction),None)
+        meta=part.get('metadata',{})
+        save(c,'history_chunk',json.dumps({k:meta.get(k) for k in ('phase','chunk_order','progress')}))
+    if value.get('errors'):
+        save(c,'history_error',str(value['errors'][0].get('code','unknown')))
+
+@app.get('/admin/history')
+def history_info(x_admin_key:str=Header()):
+    root(x_admin_key)
+    with db() as c:
+        return dict(enabled=history_enabled(),request=setting(c,'history_request',''),
+                    chunk=setting(c,'history_chunk',''),error=setting(c,'history_error',''))
+
+def history_enabled():
+    return os.getenv('META_COEXISTENCE')=='1' and all(os.getenv('META_'+k) for k in ('TOKEN','PHONE_ID','SECRET','VERIFY','VERSION'))
+
+@app.post('/admin/history')
+def history_start(x_admin_key:str=Header()):
+    import httpx
+    root(x_admin_key)
+    if not history_enabled():
+        raise HTTPException(503,'Configure Meta Coexistence first')
+    with db() as c:
+        if setting(c,'history_request'):
+            raise HTTPException(409,'Already requested. Check the status before trying again.')
+        save(c,'history_request','pending')
+        log(c,'owner','request history')
+    url='https://graph.facebook.com/{}/{}/smb_app_data'.format(os.environ['META_VERSION'],os.environ['META_PHONE_ID'])
+    try:
+        response=httpx.post(url,headers={'Authorization':'Bearer '+os.environ['META_TOKEN']},
+                            json={'messaging_product':'whatsapp','sync_type':'history'},timeout=20)
+        if 400<=response.status_code<500 and response.status_code!=408:
+            with db() as c:
+                save(c,'history_request','')
+                save(c,'history_error','HTTP '+str(response.status_code))
+            raise HTTPException(502,'Meta rejected the request. Check onboarding and permissions.')
+        response.raise_for_status()
+        rid=response.json()['request_id']
+    except (httpx.HTTPError,KeyError,ValueError,TypeError):
+        with db() as c:
+            save(c,'history_request','uncertain')
+        raise HTTPException(502,'Request outcome unknown. Check Meta before retrying.')
+    with db() as c:
+        save(c,'history_request',str(rid))
+    return {'request_id':rid}
+
+class Preview(BaseModel):
+    sender:str=Field(min_length=1,max_length=128)
+    text:str=Field(min_length=1,max_length=4096)
+    timestamp:int=Field(gt=0,lt=10000000000000)
+
+class Selection(BaseModel):
+    messages:list[Preview]=Field(min_length=1,max_length=25)
+
+@app.post('/gateway/import')
+def import_selection(batch:Selection,x_device_key:str=Header()):
+    with db() as c:
+        owner=device(x_device_key,c)
+        if not c.execute('SELECT 1 FROM devices WHERE id=? AND removed=0',(owner,)).fetchone() or c.execute('SELECT 1 FROM paused WHERE owner=?',(owner,)).fetchone():
+            raise HTTPException(403)
+        added=0
+        for m in batch.messages:
+            mid='preview-'+mac(owner+m.model_dump_json())
+            msg={'id':mid,'source':'notification','device':owner[:12],'peer':m.sender,
+                 'type':'text','text':{'body':m.text},'direction':'preview','timestamp':m.timestamp//1000}
+            added+=record(c,msg,'preview')
+        log(c,owner[:12],'import previews '+str(added))
+        return {'added':added}
+
+class Transcript(BaseModel):
+    chat:str=Field(min_length=1,max_length=128)
+    lines:list[str]=Field(min_length=1,max_length=200)
+
+@app.post('/admin/transcript')
+def transcript(batch:Transcript,x_admin_key:str=Header()):
+    root(x_admin_key)
+    if any(not text.strip() or len(text)>16000 for text in batch.lines):
+        raise HTTPException(422,'Invalid transcript entry')
+    with db() as c:
+        added=0
+        for text in batch.lines:
+            mid='export-'+mac(json.dumps([batch.chat,text]))
+            msg=dict(id=mid,source='export',peer=batch.chat,type='text',text={'body':text},direction='archive')
+            added+=record(c,msg,None)
+        log(c,'owner','archive entries '+str(added))
+        return {'added':added}

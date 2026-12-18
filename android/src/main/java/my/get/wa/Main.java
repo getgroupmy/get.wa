@@ -65,12 +65,13 @@ public class Main extends Activity {
                     current=msg;expires=start+(long)(1000*msg.optDouble("remaining",0));render();
                 });
             }));
+            button("Review business messages",v->{if(!busy)reviewMessages();});
             button("Check for updates",v->check());
             boolean enabled=prefs.getBoolean("countEnabled",false);
             button(enabled?"Stop sharing notification count":"Share notification count",v->{
                 new AlertDialog.Builder(this).setMessage(enabled?
                     "Stop sharing counts? Also revoke GET.WA notification access in Android settings.":
-                    "Android notification access covers all apps. GET.WA reports only the number of active WhatsApp Business message notifications to your server at heartbeat. It does not send names or message text. Enable only on a dedicated phone.")
+                    "Android notification access covers all apps. GET.WA reports only the number of active WhatsApp Business message notifications to your server at heartbeat. Count sharing sends no names or text. Review uploads require separate confirmation. Enable only on a dedicated phone.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Open settings",(dialog,which)->{
                         prefs.edit().putBoolean("countEnabled",!enabled).remove("activeCount").apply();
                         render();
@@ -113,6 +114,37 @@ public class Main extends Activity {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build());
             runOnUiThread(this::render);Heartbeat.pulse(this);
         })).show();
+    }
+    void reviewMessages(){
+        final java.util.ArrayList<JSONObject> rows;
+        try{rows=Signals.review();}
+        catch(Exception e){
+            new AlertDialog.Builder(this).setMessage("Review requires Android notification access, which covers all apps. GET.WA reads only active WhatsApp Business message previews when you choose Review. Only selected previews are uploaded. Use a dedicated business phone.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Open settings",(d,i)->{
+                    try{startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));}
+                    catch(ActivityNotFoundException missing){note.setText("Settings unavailable");}
+                }).show();
+            return;
+        }
+        if(rows.isEmpty()){note.setText("No visible WhatsApp Business message previews");return;}
+        String[] labels=new String[rows.size()];
+        boolean[] selected=new boolean[rows.size()];
+        for(int i=0;i<rows.size();i++){
+            JSONObject r=rows.get(i);
+            labels[i]=r.optString("sender")+" · "+new java.util.Date(r.optLong("timestamp"))+"\n"+r.optString("text");
+        }
+        new AlertDialog.Builder(this).setTitle("Select business previews (up to 25)")
+            .setMultiChoiceItems(labels,selected,(d,i,on)->selected[i]=on)
+            .setNegativeButton("Cancel",null).setPositiveButton("Review upload",(d,i)->{
+                JSONArray batch=new JSONArray();
+                for(int j=0;j<selected.length;j++)if(selected[j])batch.put(rows.get(j));
+                if(batch.length()==0||batch.length()>25){note.setText("Select 1–25 previews");return;}
+                new AlertDialog.Builder(this).setMessage("Upload "+batch.length()+" selected previews including names, times and text to "+base+"? Inbox operators and the configured application can read them. Exclude private messages and login codes.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Upload",(dialog,which)->work(()->{
+                        JSONObject result=Heartbeat.post(base,"import",key,new JSONObject().put("messages",batch));
+                        runOnUiThread(()->note.setText("New previews added: "+result.optInt("added")));
+                    })).show();
+            }).show();
     }
     void check(){
         work(()->{

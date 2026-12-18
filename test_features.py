@@ -146,3 +146,55 @@ class Features(unittest.TestCase):
             c.execute('UPDATE jobs SET created=unixepoch()-11 WHERE id=?',(pending['id'],))
         self.assertEqual(claim(phones[0])['id'],pending['id'])
         self.assertIsNone(claim(second))
+
+    def test_history_import(self):
+        with patch.dict(os.environ,META_COEXISTENCE='1'),patch('httpx.post',return_value=Mock(status_code=200,json=lambda:{'request_id':'session'})) as post:
+            self.assertEqual(client.post('/admin/history',headers=owner).json()['request_id'],'session')
+            self.assertEqual(client.post('/admin/history',headers=owner).status_code,409)
+            self.assertEqual(post.call_count,1)
+        def hook(field,**data):
+            data['metadata']=dict(phone_number_id='42',display_phone_number='+60 111111111')
+            raw=json.dumps(dict(entry=[dict(changes=[dict(field=field,value=data)])])).encode()
+            sig=hmac.new(b'secret',raw,'sha256').hexdigest()
+            self.assertEqual(client.post('/meta',content=raw,headers={'x-hub-signature-256':'sha256='+sig}).status_code,200)
+        peer='60122222222'
+        msgs=[{'id':str(i),'from':peer if i%2 else '60111111111','text':{'body':'history'}} for i in range(102)]
+        for _ in range(2):
+            hook('history',history=[dict(metadata=dict(phase=1,progress=100),threads=[dict(id=peer,messages=msgs)])])
+        hook('smb_message_echoes',message_echoes=[dict(id='echo',to=peer)])
+        first=client.get('/admin/inbox',headers=owner).json()
+        self.assertEqual(len(first),100)
+        self.assertEqual(first[0]['direction'],'outgoing')
+        self.assertEqual(first[1]['direction'],'incoming')
+        self.assertEqual(first[2]['direction'],'outgoing')
+        self.assertEqual(len(client.get('/v1/inbox',params=dict(before_id=first[-1]['id']),headers=api).json()),3)
+        with gateway.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM events WHERE state='received'").fetchone()[0],0)
+
+    def test_preview_import(self):
+        key=issue('phone','Test')
+        dev=client.post('/gateway/pair',headers={'X-Pair-Key':key}).json()['key']
+        h={'X-Device-Key':dev}
+        sample={'messages':[dict(sender='Customer',text='private sample',timestamp=1770000000000)]}
+        def upload(headers):
+            return client.post('/gateway/import',headers=headers,json=sample)
+        self.assertEqual(upload(phones[0]).status_code,403)
+        self.assertEqual(upload(h).json()['added'],1)
+        self.assertEqual(upload(h).json()['added'],0)
+        with gateway.db() as c:
+            self.assertNotIn(b'private sample',c.execute('SELECT data FROM inbox').fetchone()[0])
+        self.assertEqual(client.get('/v1/inbox',headers={'X-API-Key':issue('app','other')}).status_code,403)
+        self.assertEqual(client.get('/admin/inbox',headers={'X-Admin-Key':issue('viewer','readonly')}).status_code,403)
+        item=client.get('/admin/inbox',headers=owner).json()[0]
+        self.assertEqual(item['source'],'notification')
+        self.assertEqual(item['text']['body'],'private sample')
+        client.post('/admin/phones/'+item['device']+'/pause',headers=owner)
+        self.assertEqual(upload(h).status_code,403)
+
+    def test_export(self):
+        data=dict(chat='Company',lines=['12/12/26, 09:00 - Customer: Test'])
+        operator={'X-Admin-Key':issue('operator','user')}
+        self.assertEqual(client.post('/admin/transcript',headers=operator,json=data).status_code,401)
+        for n in [1,0]:
+            self.assertEqual(client.post('/admin/transcript',headers=owner,json=data).json()['added'],n)
+        self.assertEqual(client.get('/admin/inbox',headers=operator).json()[0]['source'],'export')

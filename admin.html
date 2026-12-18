@@ -39,7 +39,14 @@ summary{cursor:pointer;font-weight:600}p{color:var(--warn)}#login{margin:12px 16
 <div><input id=destination type=tel placeholder="Recipient e.g. +60123456789"><select id=route><option value=phone>Android phone</option><option value=cloud>Cloud API</option></select></div>
 <textarea id=body rows=5 maxlength=1000 placeholder="Message"></textarea>
 <button id=submitMessage>Queue message</button> <small>Uses the default app. Cloud messages may incur charges.</small></section>
-<section id=inbox hidden><h2>Incoming messages</h2><div id=received></div></section>
+<section id=inbox hidden><h2>Conversations</h2>
+<div id=historyTools hidden><button id=historyStart disabled>Request Meta history</button><small id=historyState></small>
+<details><summary>Import a WhatsApp text export</summary>
+<p>Choose a single chat exported without media. Review the text and remove private lines before uploading. Use a unique label for each chat.</p>
+<input id=chatLabel maxlength=128 placeholder="Chat label"><input type=file id=exportFile accept=".txt,text/plain">
+<textarea id=archive rows=10 style="width:100%" placeholder="Review and edit the transcript here"></textarea>
+<button id=importFile>Import reviewed text</button></details></div>
+<button id=reloadInbox>Refresh inbox</button><div id=received></div><button id=older hidden>Load earlier imports</button></section>
 <section id=access hidden><h2>Access</h2>
 <div><select id=role><option>phone</option><option>app</option><option>operator</option><option>viewer</option></select>
 <input id=nickname placeholder="Name"><input type=number id=quota value=1000 aria-label="App daily limit"><button id=issue>Issue key</button></div>
@@ -78,6 +85,7 @@ async function refresh(path){
  if(path)await request(path,'POST')
  const data=await request('overview?q='+encodeURIComponent(q('#search').value)+'&offset='+offset)
  for(const s of ['#counts','#devices','footer'])q(s).replaceChildren()
+ q('#historyTools').hidden=data.actor!=='owner'
  for(const b of document.querySelectorAll('[data-tab]')){
  const ownerOnly=['access','builds','release'].includes(b.dataset.tab)
  b.hidden=(ownerOnly&&data.actor!=='owner')||(data.viewer&&['send','inbox'].includes(b.dataset.tab))
@@ -144,22 +152,85 @@ async function panel(){
  }
  q('#audit').textContent=r.audit.map(a=>new Date(a.ts*1000).toLocaleString()+' '+a.actor+' · '+a.action).join('\n')
  }else{
- const rows=await request('inbox')
- q('#received').replaceChildren()
+ await loadInbox()
+ }
+}
+q('#exportFile').onchange=async e=>{
+ const f=e.target.files[0]
+ q('#archive').value=''
+ if(!f)return
+ if(f.size>4000000){failure(Error('Choose a UTF-8 text export below 4 MB'));return}
+ q('#archive').value=await f.text()
+}
+q('#importFile').onclick=async()=>{
+ const chat=q('#chatLabel').value.trim()
+ const raw=q('#archive').value.trim()
+ if(!chat||!raw){failure(Error('Choose a chat label and review the text'));return}
+ const rows=raw.replace(/\r\n?/g,'\n').split(/\n(?=[\u200e\u200f\[]*\d{1,4}[.\/-]\d{1,2}[.\/-]\d{1,4}[, ])/).filter(s=>s.trim())
+ if(rows.some(s=>s.length>16000)){failure(Error('Export format unrecognized or an entry exceeds 16,000 characters. Split the text before importing.'));return}
+ if(!confirm('Import '+rows.length+' reviewed entries into the shared inbox? Operators and the configured app can read them.'))return
+ const button=q('#importFile')
+ button.disabled=true
+ try{
+ let added=0,chunk=[],size=0
+ async function flush(){
+ const r=await api('/admin/transcript','POST',{chat,lines:chunk})
+ added+=r.added;chunk=[];size=0
+ }
+ for(const row of rows){
+ const bytes=new TextEncoder().encode(JSON.stringify(row)).length
+ if(chunk.length>=200||size+bytes>1000000)await flush()
+ chunk.push(row);size+=bytes
+ }
+ if(chunk.length)await flush()
+ q('#archive').value='';q('#exportFile').value=''
+ q('p').textContent=added+' new archive entries'
+ await loadInbox()
+ }catch(e){failure(e)}finally{button.disabled=false}
+}
+
+let inboxCursor='',loaded=[],generation=0
+async function loadInbox(more=false){
+ const ticket=++generation
+ const page=await request('inbox'+(more?'?before_id='+encodeURIComponent(inboxCursor):''))
+ if(ticket!==generation||tab!=='inbox')return
+ loaded=more?loaded.concat(page):page
+ inboxCursor=page.length?page[page.length-1].id:''
+ q('#older').hidden=page.length<100
+ const container=q('#received')
+ container.replaceChildren()
  const threads=new Map()
- for(const m of rows){
- if(!threads.has(m.from)){
- const detail=add(q('#received'),'details','')
- add(detail,'summary','+'+m.from)
- add(detail,'button','Reply').onclick=()=>{
- q('[data-tab=send]').click();q('#destination').value='+'+m.from;q('#body').value='';requestId=''
+ for(const m of [...loaded].sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0))){
+ const peer=m.peer||m.from||m.from_user_id
+ const preview=m.source==='notification'||m.source==='export'
+ const thread=JSON.stringify([m.source==='export'?'export':m.device||'meta',peer||m.id])
+ if(!threads.has(thread)){
+ const detail=add(container,'details','')
+ const canReply=!preview&&/^[1-9][0-9]{7,14}$/.test(peer)
+ add(detail,'summary',m.source==='export'?peer+' · archive':preview?peer+' · preview on '+m.device:(canReply?'+'+peer:peer||'Unknown contact'))
+ if(canReply)add(detail,'button','Reply').onclick=()=>{
+ q('[data-tab=send]').click();q('#destination').value='+'+peer;q('#body').value='';requestId=''
  }
- threads.set(m.from,detail)
+ threads.set(thread,detail)
  }
- add(threads.get(m.from),'article',(m.timestamp?new Date(Number(m.timestamp)*1000).toLocaleString()+' · ':'')+(m.text?.body||m.type))
+ const row=add(threads.get(thread),'article','')
+ add(row,'small',[m.timestamp?new Date(Number(m.timestamp)*1000).toLocaleString():'',m.source||'meta',m.direction||'incoming'].join(' · '))
+ add(row,'span',m.text?.body||m[m.type]?.caption||m.type)
  }
- if(!rows.length)add(q('#received'),'small','No incoming messages')
+ if(!loaded.length)add(container,'small','No messages yet')
+ if(!q('#historyTools').hidden){
+ const h=await request('history')
+ q('#historyState').textContent=[h.enabled?'Meta history enabled':'Meta history disabled',h.request&&'Request '+h.request,h.chunk&&'Latest chunk '+h.chunk,h.error&&'Error '+h.error].filter(Boolean).join(' · ')
+ q('#historyStart').disabled=!h.enabled||!!h.request
  }
+}
+q('#older').onclick=()=>loadInbox(true).catch(failure)
+q('#reloadInbox').onclick=()=>loadInbox().catch(failure)
+q('#historyStart').onclick=async()=>{
+ if(!confirm('Request authorized chat history from Meta? Imported chats will be visible to inbox operators and the configured inbox application.'))return
+ q('#historyStart').disabled=true
+ try{await request('history','POST')}catch(e){failure(e)}
+ loadInbox().catch(failure)
 }
 function revoke(row,kind,name){
  add(row,'button','Revoke').onclick=async()=>{
@@ -170,6 +241,7 @@ function revoke(row,kind,name){
 function clearPair(){q('output').textContent='';q('#qr').hidden=true;URL.revokeObjectURL(q('#qr').src)}
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
  clearPair()
+ if(tab==='inbox'){generation++;loaded=[];q('#received').replaceChildren()}
  tab=b.dataset.tab
  if(['queue','phones','messages'].includes(tab))refresh()
  for(const item of document.querySelectorAll('[data-tab]')){item.classList.toggle('on',item===b);q('#'+item.dataset.tab).hidden=item!==b}

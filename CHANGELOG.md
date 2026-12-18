@@ -1,5 +1,10 @@
 # GET.WA changelog
 
+## 0.4.0 — 2026-12-18
+- Added signed Coexistence history and outgoing app echo ingestion, an owner history request and inbox pagination.
+- Added operator-reviewed Android preview uploads and owner-reviewed WhatsApp text imports. Background count sharing remains separate.
+- Isolated unverified preview and archive labels from reply destinations.
+
 ## 0.3.0 — 2026-12-18
 - Added console send and reply, grouped inbound messages, rolling 24-hour application statistics and heartbeat alerts.
 - Added a ten-second preference for idle devices before unassigned work falls back to another eligible phone.

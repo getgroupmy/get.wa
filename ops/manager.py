@@ -24,12 +24,22 @@ def verify(tag):
     version(tag)
     run('git','fetch','origin','tag',tag,timeout=120)
     ref='refs/tags/'+tag
-    fingerprint=os.environ['WA_SIGNER'].upper()
-    if not re.fullmatch('[A-F0-9]{40,64}',fingerprint):
-        raise ValueError('Invalid signing fingerprint')
-    raw=run('git','verify-tag','--raw',ref,stderr=subprocess.STDOUT)
-    if not any(line.startswith('[GNUPG:] VALIDSIG '+fingerprint+' ') for line in raw.splitlines()):
-        raise ValueError('Untrusted signer')
+    allowed=os.getenv('WA_ALLOWED_SIGNERS')
+    if allowed:
+        path=Path(allowed).resolve(strict=True)
+        if path.is_relative_to(ROOT) or not path.is_file():
+            raise ValueError('Pin SSH signers outside checkout')
+        raw=run('git','-c','gpg.format=ssh','-c','gpg.ssh.allowedSignersFile='+str(path),
+                'verify-tag',ref,stderr=subprocess.STDOUT,env=dict(os.environ,LC_ALL='C'))
+        if 'Good "git" signature for get-wa-release with ' not in raw:
+            raise ValueError('Untrusted release principal')
+    else:
+        fingerprint=os.environ['WA_SIGNER'].upper()
+        if not re.fullmatch('[A-F0-9]{40,64}',fingerprint):
+            raise ValueError('Invalid signing fingerprint')
+        raw=run('git','verify-tag','--raw',ref,stderr=subprocess.STDOUT)
+        if not any(line.startswith('[GNUPG:] VALIDSIG '+fingerprint+' ') for line in raw.splitlines()):
+            raise ValueError('Untrusted signer')
     commit=run('git','rev-parse',ref+'^{commit}')
     if run('git','show',commit+':VERSION')!=tag[1:]:
         raise ValueError('Release mismatch')

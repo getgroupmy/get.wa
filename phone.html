@@ -1,0 +1,59 @@
+<!doctype html><html lang=en><meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<title>GET.WA • Phone queue</title>
+<style>
+body{background:#edf5f8;color:#123047;font:17px system-ui;margin:8vh auto;padding:20px;max-width:440px}
+main{padding:24px;background:white;border-radius:20px}b{color:#007ba7;letter-spacing:2px}
+button,input,a{display:block;box-sizing:border-box;width:100%;margin:12px 0;padding:15px;border-radius:12px;border:1px solid #bfd5df;font:inherit;background:white;color:inherit;text-align:center;text-decoration:none}
+a,#next{background:#006990;color:white}p{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#506571}
+</style>
+<main><b>GET.WA</b><h2>Phone queue</h2>
+<input type=password id=key placeholder="Device key" autocomplete=off aria-label="Device key">
+<button id=next>Claim next message</button>
+<div hidden id=job><strong id=recipient></strong><p id=message></p>
+<a id=openChat>Open WhatsApp Business</a>
+<small>Check the recipient and tap Send in WhatsApp. Return here to record the result. If unsure, check chat history before sending again.</small>
+<button data-result=operator_confirmed>I tapped Send</button>
+<button data-result=uncertain>Unsure if sent</button>
+<button data-result=skipped>Skip without sending</button></div>
+<p id=note role=status></p></main>
+<script>
+const el=id=>document.getElementById(id)
+let current,timer,busy=false
+async function action(outcome){
+ if(busy)return
+ busy=true
+ el('note').textContent='Working…'
+ const start=Date.now()
+ try{
+ const response=await fetch('/gateway/'+(outcome?'report':'claim'),{
+ method:'POST',headers:{'X-Device-Key':el('key').value,'Content-Type':'application/json'},
+ body:outcome?JSON.stringify({id:current.id,outcome}):undefined})
+ if(!response.ok)throw Error('Request failed ('+response.status+'). Check key or expiry.')
+ const data=await response.json()
+ if(outcome||!data){reset(outcome?'Recorded '+data.status:'Queue empty');return}
+ current=data
+ el('recipient').textContent=data.to
+ el('message').textContent=data.body
+ el('openChat').href='intent://send?phone='+data.to.slice(1)+'&text='+encodeURIComponent(data.body)+'#Intent;scheme=whatsapp;package=com.whatsapp.w4b;end'
+ el('job').hidden=false
+ el('key').disabled=el('next').disabled=true
+ el('note').textContent='Claimed on this device'
+ const deadline=start+data.remaining*1000
+ el('openChat').onclick=e=>{if(Date.now()>=deadline){e.preventDefault();reset('Expired')}}
+ timer=setTimeout(()=>reset('Expired. Check chat history.'),Math.max(0,deadline-Date.now()))
+ }catch(e){el('note').textContent=e.message}
+ finally{busy=false}
+}
+function reset(msg){
+ clearTimeout(timer)
+ current=null
+ el('job').hidden=true
+ el('key').disabled=el('next').disabled=false
+ el('message').textContent=el('recipient').textContent=''
+ el('openChat').removeAttribute('href')
+ el('note').textContent=msg
+}
+el('next').onclick=()=>action()
+document.querySelectorAll('[data-result]').forEach(b=>b.onclick=()=>action(b.dataset.result))
+</script></html>

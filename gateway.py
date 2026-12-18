@@ -1,3 +1,31 @@
+import hashlib, json, hmac
+from pathlib import Path
+from fastapi import Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import model_validator
+
+VERSION = Path('VERSION').read_text().strip()
+def digest(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+def initialize(c):
+    if c.execute('PRAGMA user_version').fetchone()[0]:
+        return
+    c.execute("ALTER TABLE jobs RENAME TO legacy")
+    c.execute("""CREATE TABLE jobs(id TEXT PRIMARY KEY,ref TEXT,payload BLOB,state TEXT,owner TEXT,deadline INTEGER,
+            client TEXT DEFAULT 'default',route TEXT DEFAULT 'phone',target TEXT,created INTEGER DEFAULT 0,
+            attempts INTEGER DEFAULT 0,due INTEGER DEFAULT 0,provider TEXT UNIQUE,priority INTEGER DEFAULT 0)""")
+    c.execute("INSERT INTO jobs(id,ref,payload,state,owner,deadline) SELECT * FROM legacy")
+    c.execute("DROP TABLE legacy")
+    statement=''
+    for line in Path('schema.sql').read_text().splitlines():
+        statement+=line+'\n'
+        if sqlite3.complete_statement(statement):
+            c.execute(statement)
+            statement=''
+    c.execute('PRAGMA user_version=1')
+
 import os, re, sqlite3, time, uuid, secrets
 from contextlib import contextmanager
 from typing import Literal
@@ -6,7 +34,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-app = FastAPI()
+app = FastAPI(title='GET.WA',version=VERSION)
 api_key = os.environ['APP_KEY']
 phones = os.environ['PHONE_KEYS'].split(',')
 cipher = Fernet(os.environ['DATA_KEY'])
@@ -17,6 +45,9 @@ if len(set(keys)) != len(keys) or any(not re.fullmatch('[A-Za-z0-9_-]{32,128}', 
 
 @app.middleware('http')
 async def private(request, call_next):
+    size=request.headers.get('content-length','0')
+    if not size.isdecimal() or len(size)>10 or int(size)>2_000_000:
+        return Response(status_code=413)
     response = await call_next(request)
     response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
                              'X-Frame-Options':'DENY'})
@@ -33,6 +64,10 @@ def db():
                 id TEXT PRIMARY KEY, ref TEXT UNIQUE, payload BLOB, state TEXT,
                 owner TEXT, deadline INTEGER)''')
             con.execute("CREATE TABLE IF NOT EXISTS paused(owner TEXT PRIMARY KEY)")
+            initialize(con)
+            con.execute("DELETE FROM pairing WHERE expires<=unixepoch()")
+            con.execute("DELETE FROM codes WHERE expires<=unixepoch()")
+            con.execute("UPDATE jobs SET state='uncertain',payload=NULL WHERE state='sending' AND due<unixepoch()-120")
             con.execute("UPDATE jobs SET state='expired',payload=NULL WHERE deadline<=? AND state IN ('queued','claimed')",(int(time.time()),))
             yield con
     finally:
@@ -50,51 +85,104 @@ class Message(BaseModel):
     body: str = Field(min_length=1,max_length=1000)
     external_ref: str | None = Field(default=None,min_length=1,max_length=120)
     ttl_minutes: int = Field(default=30,ge=1,le=1440)
+    route: Literal['phone','cloud']='phone'
+    device_id: str | None = Field(None,pattern='^[a-f0-9]{12}$')
+    media: Literal['image','document','video'] | None=None
+    media_url: str | None=Field(None,pattern='^https://',max_length=2048)
+    template: str | None=Field(None,pattern='^[a-z0-9_]{1,100}$')
+    language: str=Field('en_US',pattern='^[A-Za-z_]{2,10}$')
+    parameters: list[str]=Field(default_factory=list,max_length=20)
     channel: Literal['transactional','support'] = 'transactional'
 
-@app.post('/v1/messages')
-def enqueue(m: Message, x_api_key: str = Header()):
-    auth(x_api_key,[api_key])
-    number = re.sub(r'[ ()-]','',m.to)
+    @model_validator(mode='after')
+    def valid(self):
+        if bool(self.media)!=bool(self.media_url) or (self.media and self.template):
+            raise ValueError('Choose one complete media or template request')
+        if self.route=='phone' and (self.template or self.media or self.parameters):
+            raise ValueError('Requires cloud')
+        if self.route=='cloud' and self.device_id:
+            raise ValueError('Phone routing only')
+        return self
+
+def client(c,key):
+    if secrets.compare_digest(digest(key),digest(api_key)):
+        return 'default',int(os.getenv('DEFAULT_QUOTA','10000'))
+    r=c.execute("SELECT name,quota FROM clients WHERE hash=? AND enabled=1",(digest(key),)).fetchone()
+    if not r:
+        raise HTTPException(401)
+    return tuple(r)
+
+def normalize(value):
+    number = re.sub(r'[ ()-]','',value)
     if number.startswith('0'):
         number = '+60'+number[1:]
     if not re.fullmatch(r'\+[1-9][0-9]{7,14}',number):
         raise HTTPException(422,'Use an international number with + or Malaysian local format')
-    m.to = number
-    data = m.model_dump_json().encode()
+    return number
+
+def put(c,identity,m,otp=False):
+    name,limit=identity
+    m.to=normalize(m.to)
+    if m.route=='cloud' and not all(os.getenv('META_'+x) for x in ['TOKEN','PHONE_ID','VERSION','SECRET','VERIFY']):
+        raise HTTPException(503,'Cloud disabled')
+    if m.device_id and m.device_id not in [r['id'] for r in inventory(c)]:
+        raise HTTPException(422,'Unknown device')
+    data=m.model_dump_json().encode()
+    old=c.execute('SELECT * FROM jobs WHERE client=? AND ref=?',(name,m.external_ref)).fetchone()
+    if old:
+        if old['payload'] and Message.model_validate_json(cipher.decrypt(old['payload']))!=m:
+            raise HTTPException(409,'Reference already used')
+        return dict(id=old['id'],status=old['state'])
+    if c.execute('SELECT count(*) FROM jobs WHERE client=? AND created>unixepoch()-86400',(name,)).fetchone()[0]>=limit:
+        raise HTTPException(429)
+    mid=uuid.uuid4().hex
+    c.execute("""INSERT INTO jobs(id,ref,payload,state,deadline,client,route,target,created,priority)
+        VALUES(?,?,?,'queued',unixepoch()+?,?,?,?,unixepoch(),?)""",
+        (mid,m.external_ref,cipher.encrypt(data),60*m.ttl_minutes,name,m.route,m.device_id,int(otp)))
+    return dict(id=mid,status='queued')
+
+@app.post('/v1/messages')
+def enqueue(m:Message,x_api_key:str=Header()):
     with db() as c:
-        old = c.execute('SELECT * FROM jobs WHERE ref=?',(m.external_ref,)).fetchone()
-        if old:
-            if old['payload'] and cipher.decrypt(old['payload']) != data:
-                raise HTTPException(409,'Reference already used')
-            return dict(id=old['id'],status=old['state'])
-        mid = uuid.uuid4().hex
-        c.execute("INSERT INTO jobs VALUES(?,?,?,'queued',NULL,?)",
-                  (mid,m.external_ref,cipher.encrypt(data),int(time.time())+60*m.ttl_minutes))
-        return dict(id=mid,status='queued')
+        return put(c,client(c,x_api_key),m)
+
+@app.post('/v1/messages/batch')
+def batch(messages:list[Message],x_api_key:str=Header()):
+    if not 1<=len(messages)<=100:
+        raise HTTPException(422)
+    with db() as c:
+        identity=client(c,x_api_key)
+        return [put(c,identity,m) for m in messages]
 
 @app.get('/v1/messages/{mid}')
 def status(mid: str,x_api_key: str = Header()):
-    auth(x_api_key,[api_key])
+
     with db() as c:
-        row = c.execute('SELECT id,state AS status,ref AS external_ref FROM jobs WHERE id=?',(mid,)).fetchone()
+        row = c.execute('SELECT id,state AS status,ref AS external_ref FROM jobs WHERE id=? AND client=?',(mid,client(c,x_api_key)[0])).fetchone()
         if not row:
             raise HTTPException(404)
         return dict(row)
 
-def device(key):
-    import hashlib
-    auth(key,phones)
-    return hashlib.sha256(key.encode()).hexdigest()
+def device(key,c):
+    owner=digest(key)
+    if key not in phones and not c.execute("SELECT 1 FROM devices WHERE id=? AND removed=0",(owner,)).fetchone():
+        raise HTTPException(401)
+    return owner
+
+def inventory(c):
+    records={r['id']:dict(r) for r in c.execute("SELECT * FROM devices WHERE removed=0")}
+    ids=[digest(k) for k in phones]
+    paused={r[0] for r in c.execute("SELECT owner FROM paused")}
+    return [dict(records.get(k,{}),id=k[:12],paused=k in paused) for k in dict.fromkeys(ids+list(records))]
 
 @app.post('/gateway/claim')
 def claim(x_device_key: str = Header()):
-    owner = device(x_device_key)
     with db() as c:
+        owner=device(x_device_key,c)
         if c.execute("SELECT 1 FROM paused WHERE owner=?", (owner,)).fetchone():
             raise HTTPException(403, 'Device paused')
-        row = c.execute("""SELECT * FROM jobs WHERE state='queued' OR
-            (state='claimed' AND owner=?) ORDER BY state='claimed' DESC,rowid LIMIT 1""",(owner,)).fetchone()
+        row = c.execute("""SELECT * FROM jobs WHERE (state='queued' AND route='phone' AND (target IS NULL OR target=?)) OR
+            (state='claimed' AND owner=?) ORDER BY state='claimed' DESC,priority DESC,rowid LIMIT 1""",(owner[:12],owner)).fetchone()
         if not row:
             return None
         c.execute("UPDATE jobs SET state='claimed',owner=? WHERE id=?",(owner,row['id']))
@@ -107,8 +195,8 @@ class Report(BaseModel):
 
 @app.post('/gateway/report')
 def report(r: Report,x_device_key: str = Header()):
-    owner = device(x_device_key)
     with db() as c:
+        owner=device(x_device_key,c)
         if not c.execute("""UPDATE jobs SET state=?,payload=NULL
             WHERE id=? AND owner=? AND state IN ('claimed',?)""",(r.outcome,r.id,owner,r.outcome)).rowcount:
             raise HTTPException(409,'Expired or unavailable')
@@ -121,43 +209,294 @@ def home():
 @app.get('/health')
 def health():
     with db():
-        return {'status':'ok'}
+        return {'status':'ok','version':VERSION}
 
 @app.get('/admin')
 def console():
     return FileResponse('admin.html')
 
-def authorize(key):
+def authorize(key,read=False):
     if not admin:
         raise HTTPException(503,'Set ADMIN_KEY to enable the console')
-    auth(key,[admin])
+    if digest(key)==digest(admin):
+        return 'owner'
+    with db() as c:
+        r=c.execute('SELECT name,role FROM staff WHERE hash=?',(digest(key),)).fetchone()
+        if r and (read or r['role']=='operator'):
+            return r['name']
+    raise HTTPException(403 if r else 401)
 
 @app.get('/admin/overview')
-def overview(x_admin_key: str = Header()):
-    authorize(x_admin_key)
+def overview(x_admin_key: str = Header(),q:str="",offset:int=0):
+    actor=authorize(x_admin_key,True)
     with db() as c:
         paused = {r[0] for r in c.execute('SELECT owner FROM paused')}
         counts = dict(c.execute('SELECT state,count(*) FROM jobs GROUP BY state'))
-        rows = c.execute('SELECT id,ref,state,deadline FROM jobs ORDER BY rowid DESC LIMIT 100')
+        rows=c.execute("""SELECT id,ref,state,deadline,client,route FROM jobs
+          WHERE instr(coalesce(ref,'')||id||client||state,?) ORDER BY rowid DESC LIMIT 100 OFFSET ?""",(q,offset))
         return dict(counts=counts, jobs=[dict(r) for r in rows],
-                    phones=[dict(id=device(k)[:12],paused=device(k) in paused) for k in phones])
+                    phones=inventory(c),actor=actor,version=VERSION,now=int(time.time()))
 
 @app.post('/admin/phones/{identifier}/{action}')
 def toggle(identifier:str, action:Literal['pause','resume'], x_admin_key:str=Header()):
-    authorize(x_admin_key)
-    matches = [device(k) for k in phones if device(k)[:12]==identifier]
+    actor=authorize(x_admin_key)
+    with db() as c:
+        matches=[k for k in set([digest(k) for k in phones]+[r[0] for r in c.execute("SELECT id FROM devices WHERE removed=0")]) if k.startswith(identifier) and len(identifier)==12]
     if len(matches)!=1:
         raise HTTPException(404)
     with db() as c:
         sql = 'INSERT OR IGNORE INTO paused VALUES(?)' if action=='pause' else 'DELETE FROM paused WHERE owner=?'
         c.execute(sql,matches)
+        log(c,actor,action+" "+identifier)
     return {'paused':action=='pause'}
 
 @app.post('/admin/jobs/{mid}/cancel')
 def cancel(mid:str,x_admin_key:str=Header()):
-    authorize(x_admin_key)
+    actor=authorize(x_admin_key)
     with db() as c:
         if not c.execute("""UPDATE jobs SET state='cancelled',payload=NULL
                           WHERE id=? AND state='queued'""",(mid,)).rowcount:
             raise HTTPException(409,'Only queued messages can be cancelled')
+        log(c,actor,'cancel '+mid)
     return {'status':'cancelled'}
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request,exc):
+    return JSONResponse({'detail':'Invalid request fields'},422)
+
+def log(c,actor,action):
+    c.execute("INSERT INTO audit VALUES(unixepoch(),?,?)",(actor,action))
+
+def root(key):
+    auth(key,[admin] if admin else [])
+
+class Account(BaseModel):
+    name:str=Field(pattern='^[A-Za-z0-9_-]{1,40}$')
+    role:Literal['app','operator','viewer','phone']
+    quota:int=Field(1000,ge=1,le=1000000)
+
+@app.post('/admin/accounts')
+def add(a:Account,x_admin_key:str=Header()):
+    root(x_admin_key)
+    if a.name in ('default','owner'):
+        raise HTTPException(409)
+    key=secrets.token_hex(32)
+    with db() as c:
+        if a.role=='phone':
+            c.execute('INSERT INTO pairing VALUES(?,?,unixepoch()+300)',(digest(key),a.name))
+        else:
+            table='clients' if a.role=='app' else 'staff'
+            if c.execute(f'SELECT 1 FROM {table} WHERE name=?',(a.name,)).fetchone():
+                raise HTTPException(409)
+            if table=='clients':
+                c.execute('INSERT INTO clients VALUES(?,?,?,1)',(a.name,digest(key),a.quota))
+            else:
+                c.execute('INSERT INTO staff VALUES(?,?,?)',(a.name,digest(key),a.role))
+        log(c,'owner','issue '+a.role+' '+a.name)
+    return {'key':key}
+
+@app.get('/admin/accounts')
+def accounts(x_admin_key:str=Header()):
+    root(x_admin_key)
+    with db() as c:
+        return dict(accounts=[dict(r) for r in c.execute("""SELECT name,'app' role,quota FROM clients WHERE enabled=1
+        UNION ALL SELECT name,role,NULL FROM staff""")],audit=[dict(r) for r in c.execute('SELECT * FROM audit ORDER BY rowid DESC LIMIT 100')])
+
+@app.delete('/admin/accounts/{kind}/{name}')
+def revoke(kind:Literal['app','staff','phone'],name:str,x_admin_key:str=Header()):
+    root(x_admin_key)
+    with db() as c:
+        sql={'app':'UPDATE clients SET enabled=0 WHERE name=?','staff':'DELETE FROM staff WHERE name=?',
+             'phone':'UPDATE devices SET removed=1 WHERE substr(id,1,12)=?'}[kind]
+        if not c.execute(sql,(name,)).rowcount:
+            raise HTTPException(404)
+        log(c,'owner','revoke '+kind+' '+name)
+    return {'ok':True}
+
+@app.post('/admin/qr')
+def qr(request:dict,x_admin_key:str=Header()):
+    root(x_admin_key)
+    from reportlab.graphics.barcode.qr import QrCodeWidget
+    from reportlab.graphics.shapes import Drawing
+    from reportlab.graphics import renderSVG
+    value=request.get('value','')
+    if not re.fullmatch(r'https://[a-zA-Z0-9.:-]+#[0-9a-f]{64}',value):
+        raise HTTPException(422)
+    widget=QrCodeWidget(value,barWidth=300,barHeight=300)
+    drawing=Drawing(300,300)
+    drawing.add(widget)
+    return Response(renderSVG.drawToString(drawing),media_type='image/svg+xml')
+
+@app.post('/gateway/pair')
+def pair(x_pair_key:str=Header()):
+    with db() as c:
+        row=c.execute('DELETE FROM pairing WHERE hash=? RETURNING label',(digest(x_pair_key),)).fetchone()
+        if not row:
+            raise HTTPException(401)
+        key=secrets.token_hex(32)
+        c.execute('INSERT INTO devices(id,label) VALUES(?,?)',(digest(key),row[0]))
+        log(c,'phone','paired '+row[0])
+        return dict(key=key)
+
+class Pulse(BaseModel):
+    battery:int=Field(ge=-1,le=100)
+    network:str=Field(max_length=32)
+
+@app.post('/gateway/heartbeat')
+def heartbeat(p:Pulse,x_device_key:str=Header()):
+    with db() as c:
+        owner=device(x_device_key,c)
+        if x_device_key not in phones:
+            c.execute('UPDATE devices SET last=unixepoch(),battery=?,network=? WHERE id=?',(p.battery,p.network,owner))
+        return dict(version=VERSION,apk=setting(c,'apk',''))
+
+def setting(c,k,default=None):
+    row=c.execute("SELECT v FROM management WHERE k=?",(k,)).fetchone()
+    return row[0] if row else default
+
+def save(c,k,v):
+    c.execute('INSERT OR REPLACE INTO management VALUES(?,?)',(k,v))
+
+@app.get('/admin/releases')
+def releases(x_admin_key:str=Header()):
+    root(x_admin_key)
+    with db() as c:
+        return dict(version=VERSION,changelog=Path('CHANGELOG.md').read_text(),**dict(c.execute("SELECT * FROM management")))
+
+@app.post('/admin/releases/{action}')
+def manage(action:Literal['check','update','auto-on','auto-off','build','signed'],x_admin_key:str=Header()):
+    root(x_admin_key)
+    with db() as c:
+        if action.startswith('auto-'):
+            save(c,'auto',action[5:])
+        elif setting(c,'pending'):
+            raise HTTPException(409,'Action already pending')
+        else:
+            save(c,'pending',action)
+        log(c,'owner',action)
+    return {'ok':True}
+
+def manager_auth(key):
+    token=os.getenv('MANAGER_KEY','')
+    auth(key,[token] if len(token)>=32 else [])
+
+@app.post('/manager/poll')
+def poll(state:dict[str,str],x_manager_key:str=Header()):
+    manager_auth(x_manager_key)
+    with db() as c:
+        for k,v in state.items():
+            if k in ('latest','backup','checked','result','build','apk','commit','built_commit'):
+                save(c,k,v)
+        save(c,'manager',str(int(time.time())))
+        action=setting(c,'pending','')
+        save(c,'pending','')
+        return dict(action=action,auto=setting(c,'auto','off'),version=VERSION)
+
+@app.get('/app')
+def apk(x_device_key:str=Header(''),x_admin_key:str=Header('')):
+    with db() as c:
+        if x_admin_key:
+            root(x_admin_key)
+        else:
+            device(x_device_key,c)
+        if not setting(c,'apk') or not Path('/apk/get-wa.apk').is_file():
+            raise HTTPException(404)
+        return FileResponse('/apk/get-wa.apk',filename='get-wa.apk',media_type='application/vnd.android.package-archive')
+
+def mac(value):
+    return hmac.new(os.environ['DATA_KEY'].encode(),value.encode(),'sha256').hexdigest()
+
+class Challenge(BaseModel):
+    to:str=Field(max_length=32)
+
+@app.post('/v1/otp')
+def challenge(m:Challenge,x_api_key:str=Header()):
+    with db() as c:
+        identity=client(c,x_api_key)
+        name=identity[0]
+        if not os.getenv('OTP_TEMPLATE'):
+            raise HTTPException(503)
+        number=normalize(m.to)
+        target=mac(number)
+        if c.execute('SELECT 1 FROM codes WHERE client=? AND target=? AND expires>unixepoch()+240',(name,target)).fetchone():
+            raise HTTPException(429)
+        code=f'{secrets.randbelow(1000000):06d}'
+        job=put(c,identity,Message(to=number,route='cloud',body='Authentication',ttl_minutes=5,
+            template=os.environ['OTP_TEMPLATE'],language=os.getenv('OTP_LANGUAGE','en_US'),parameters=[code]),True)
+        c.execute("UPDATE codes SET left=0 WHERE client=? AND target=?",(name,target))
+        c.execute("INSERT INTO codes VALUES(?,?,?,?,unixepoch()+300,5)",(job['id'],name,target,mac(job['id']+code)))
+        return job
+
+class Verify(BaseModel):
+    id:str
+    code:str=Field(pattern='^[0-9]{6}$')
+
+@app.post('/v1/otp/verify')
+def verify(m:Verify,x_api_key:str=Header()):
+    with db() as c:
+        name=client(c,x_api_key)[0]
+        r=c.execute('SELECT proof FROM codes WHERE client=? AND id=? AND left>0',(name,m.id)).fetchone()
+        ok=bool(r and secrets.compare_digest(r[0],mac(m.id+m.code)))
+        if r:
+            c.execute('UPDATE codes SET left=CASE WHEN ? THEN 0 ELSE left-1 END WHERE id=?',(ok,m.id))
+        return {'verified':ok}
+
+@app.get('/meta')
+def subscribe(request:Request):
+    q=request.query_params
+    token=os.getenv('META_VERIFY')
+    if not token or q.get('hub.mode')!='subscribe' or digest(q.get('hub.verify_token',''))!=digest(token):
+        raise HTTPException(403)
+    return Response(q.get('hub.challenge',''),media_type='text/plain')
+
+@app.post('/meta')
+async def inbound(request:Request):
+    body=await request.body()
+    secret=os.getenv('META_SECRET')
+    if not secret or not hmac.compare_digest('sha256='+hmac.new(secret.encode(),body,'sha256').hexdigest(),request.headers.get('x-hub-signature-256','')):
+        raise HTTPException(403)
+    stages=['sending','accepted','sent','delivered','read']
+    with db() as c:
+        for entry in json.loads(body).get('entry',[]):
+            for change in entry.get('changes',[]):
+                value=change.get('value',{})
+                if not os.getenv('META_PHONE_ID') or value.get('metadata',{}).get('phone_number_id')!=os.getenv('META_PHONE_ID'):
+                    continue
+                for m in value.get('messages',[]):
+                    if c.execute('INSERT OR IGNORE INTO inbox VALUES(?,unixepoch(),?)',(m['id'],cipher.encrypt(json.dumps(m).encode()))).rowcount:
+                        c.execute("INSERT INTO events(ts,client,job,state) VALUES(unixepoch(),?,?,'received')",(os.getenv('INBOX_CLIENT','default'),m['id']))
+                for s in value.get('statuses',[]):
+                    new=s['status']
+                    row=c.execute("""SELECT id,state FROM jobs WHERE route='cloud' AND (provider=? OR
+                      (provider IS NULL AND id=? AND state IN ('sending','uncertain')))""",(s['id'],s.get('biz_opaque_callback_data'))).fetchone()
+                    if not row:
+                        continue
+                    old=row['state']
+                    if old=='uncertain':
+                        old='sending'
+                    if old in stages and ((new=='failed' and stages.index(old)<3) or (new in stages and stages.index(new)>stages.index(old))):
+                        c.execute('UPDATE jobs SET state=?,provider=?,payload=NULL WHERE id=?',(new,s['id'],row['id']))
+    return {'ok':True}
+
+def inbox_rows(c):
+    return [json.loads(cipher.decrypt(r[0])) for r in c.execute('SELECT data FROM inbox ORDER BY rowid DESC LIMIT 100')]
+
+@app.get('/v1/inbox')
+def inbox(x_api_key:str=Header()):
+    with db() as c:
+        if client(c,x_api_key)[0]!=os.getenv('INBOX_CLIENT','default'):
+            raise HTTPException(403)
+        return inbox_rows(c)
+
+@app.get('/admin/inbox')
+def admin_inbox(x_admin_key:str=Header()):
+    authorize(x_admin_key)
+    with db() as c:
+        return inbox_rows(c)
+
+@app.get('/admin/debug')
+def debug(x_admin_key:str=Header()):
+    root(x_admin_key)
+    if not Path('/apk/debug.apk').is_file():
+        raise HTTPException(404)
+    return FileResponse('/apk/debug.apk',filename='debug.apk')

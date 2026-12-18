@@ -1,0 +1,28 @@
+name: GET.WA verification
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: self-hosted
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Server tests
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m unittest -v
+      - name: Android debug
+        run: gradle --no-daemon -p android assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: get-wa-debug
+          path: android/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 3

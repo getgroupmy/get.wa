@@ -1,0 +1,145 @@
+"""Run on the deployment Mac in a dedicated GET.WA checkout."""
+import json, os, re, subprocess, time, urllib.request, shutil, sys
+from pathlib import Path
+from datetime import datetime, timezone
+
+ROOT=Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+URL='http://127.0.0.1:8765'
+APK=ROOT/'apk'
+def run(*cmd,timeout=1200,**kw):
+    return subprocess.check_output(cmd,timeout=timeout,text=True,**kw).strip()
+
+def version(tag):
+    if not re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+',tag):
+        raise ValueError('Expected stable release')
+    return tuple(map(int,tag.removeprefix('v').split('.')))
+
+def latest():
+    tags=run('git','ls-remote','--refs','--tags','origin',timeout=45)
+    choices=[line.split('/')[-1] for line in tags.splitlines() if re.fullmatch(r'[a-f0-9]+\s+refs/tags/v\d+\.\d+\.\d+',line)]
+    return max(choices,key=version,default='')
+
+def verify(tag):
+    version(tag)
+    run('git','fetch','origin','tag',tag,timeout=120)
+    ref='refs/tags/'+tag
+    fingerprint=os.environ['WA_SIGNER'].upper()
+    if not re.fullmatch('[A-F0-9]{40,64}',fingerprint):
+        raise ValueError('Invalid signing fingerprint')
+    raw=run('git','verify-tag','--raw',ref,stderr=subprocess.STDOUT)
+    if not any(line.startswith('[GNUPG:] VALIDSIG '+fingerprint+' ') for line in raw.splitlines()):
+        raise ValueError('Untrusted signer')
+    commit=run('git','rev-parse',ref+'^{commit}')
+    if run('git','show',commit+':VERSION')!=tag[1:]:
+        raise ValueError('Release mismatch')
+    return commit
+
+def clean():
+    if run('git','status','--porcelain','--untracked-files=normal'):
+        raise RuntimeError('Dirty deployment checkout')
+
+def healthy(expected):
+    for _ in range(45):
+        try:
+            with urllib.request.urlopen(URL+'/health',timeout=2) as r:
+                if json.load(r)['version']==expected:
+                    return True
+        except Exception:
+            pass
+        time.sleep(2)
+    return False
+
+def deploy(tag):
+    clean()
+    old=run('git','rev-parse','HEAD')
+    previous=Path('VERSION').read_text().strip()
+    if version(tag)<=version(previous):
+        raise ValueError('No higher version')
+    new=verify(tag)
+    run('git','merge-base','--is-ancestor',old,new)
+    run('docker','compose','exec','-T','gateway','python','backup.py')
+    try:
+        run('git','switch','--detach',new)
+        run('docker','compose','up','-d','--build')
+        if not healthy(tag[1:]):
+            raise RuntimeError('Health failed')
+    except Exception:
+        run('git','switch','--detach',old)
+        run('docker','compose','up','-d','--build')
+        if not healthy(previous):
+            raise RuntimeError('Rollback failed')
+        return 'Rolled back to '+previous
+    return 'Updated to '+tag
+
+def build(signed):
+    clean()
+    if signed and not all(os.environ.get('WA_SIGN_'+suffix) for suffix in ('FILE','STORE','ALIAS','PASSWORD')):
+        raise RuntimeError('Signing configuration incomplete')
+    variant='release' if signed else 'debug'
+    commit=run('git','rev-parse','HEAD')
+    code=str(int(time.time()))
+    env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','JAVA_HOME','ANDROID_HOME','ANDROID_SDK_ROOT','LANG','TMPDIR') or (signed and k.startswith('WA_SIGN_'))}
+    run('gradle','--no-daemon','-p','android','clean','assemble'+variant.title(),'-PbuildCode='+code,env=env)
+    source=Path('android/build/outputs/apk')/variant/('android-'+variant+'.apk')
+    if not source.is_file():
+        raise RuntimeError('No signed APK produced')
+    dest='get-wa.apk' if signed else 'debug.apk'
+    shutil.copyfile(source,APK/(dest+'.tmp'))
+    os.replace(APK/(dest+'.tmp'),APK/dest)
+    result={'build':variant+' ready · '+code}
+    if signed:
+        result.update(apk=code,built_commit=commit)
+    return result
+
+def poll(state):
+    req=urllib.request.Request(URL+'/manager/poll',data=json.dumps(state).encode(),
+        headers={'Content-Type':'application/json','X-Manager-Key':os.environ['MANAGER_KEY']})
+    with urllib.request.urlopen(req,timeout=8) as r:
+        return json.load(r)
+
+def loop():
+    APK.mkdir(exist_ok=True)
+    state={}
+    due=0
+    backup_due=0
+    while True:
+        try:
+            config=poll(state)
+        except Exception as e:
+            print('Manager offline',type(e).__name__,flush=True)
+            time.sleep(15)
+            continue
+        state={}
+        action=config['action']
+        try:
+            if time.time()>=backup_due and not action and os.getenv('WA_DAILY_BACKUP')=='1':
+                backup_due=time.time()+3600
+                run('docker','compose','exec','-T','gateway','python','backup.py')
+                backup_due=time.time()+86400
+                state['backup']=datetime.now(timezone.utc).isoformat()
+            state['commit']=run('git','rev-parse','HEAD')
+            if action in ('build','signed'):
+                state.update(build(action=='signed'))
+            elif action or time.time()>=due:
+                due=time.time()+21600
+                tag=latest()
+                state.update(latest=tag or 'No stable tags',checked=datetime.now(timezone.utc).isoformat())
+                if action=='update' or (not action and config['auto']=='on'):
+                    if tag and version(tag)>version(config['version']):
+                        state['result']=deploy(tag)
+                        # Send status on the next iteration, then restart with updated code.
+                        if state['result'].startswith('Updated'):
+                            os.environ['WA_RESULT']=state['result']
+                            os.execv(sys.executable,[sys.executable,'ops/manager.py'])
+                    else:
+                        state['result']='Already current'
+            if 'WA_RESULT' in os.environ:
+                state['result']=os.environ.pop('WA_RESULT')
+        except Exception as e:
+            state['build' if action in ('build','signed') else 'result']='Failed · '+type(e).__name__+' (see host log)'
+            print('Operation failed:',type(e).__name__,flush=True)
+        time.sleep(10)
+
+if __name__=='__main__':
+    loop()

@@ -1,0 +1,8 @@
+# Replace the UUID, credentials path and host. Only expose the exact Meta callback.
+tunnel: REPLACE_WITH_UUID
+credentials-file: /absolute/path/to/tunnel.json
+ingress:
+  - hostname: wa.getcdn.link
+    path: ^/meta$
+    service: http://127.0.0.1:8765
+  - service: http_status:404

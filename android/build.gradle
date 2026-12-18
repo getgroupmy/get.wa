@@ -1,0 +1,30 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+    namespace 'my.get.wa'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'my.get.wa'
+        minSdk 26
+        targetSdk 35
+        versionCode (findProperty('buildCode') ?: '1').toInteger()
+        versionName file('../VERSION').text.trim()
+    }
+    signingConfigs {
+        release {
+            if (System.getenv('WA_SIGN_FILE')) {
+                storeFile file(System.getenv('WA_SIGN_FILE'))
+                storePassword System.getenv('WA_SIGN_STORE')
+                keyAlias System.getenv('WA_SIGN_ALIAS')
+                keyPassword System.getenv('WA_SIGN_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+        release { signingConfig signingConfigs.release }
+    }
+}
+dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'androidx.core:core:1.13.1'
+}

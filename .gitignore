@@ -2,3 +2,10 @@
 .env*
 *.db*
 __pycache__/
+apk/
+backups/
+.gradle/
+build/
+*.jks
+*.keystore
+local.properties

@@ -4,3 +4,8 @@
 !admin.html
 !requirements.txt
 !Dockerfile
+!worker.py
+!backup.py
+!VERSION
+!CHANGELOG.md
+!schema.sql

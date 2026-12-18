@@ -9,12 +9,29 @@ input,button{padding:12px;border:1px solid #c5dae4;border-radius:9px;font:inheri
 input,span{flex:1;min-width:0;overflow-wrap:anywhere}button{background:#006c96;color:white;cursor:pointer}
 article{border-top:1px solid #e5edf2;border-radius:0;padding:12px 0}small{color:#507081}strong{font-size:28px}
 #counts section{flex:1;min-width:130px}p{color:#944100}
+[hidden]{display:none!important}nav{display:flex;gap:8px;flex-wrap:wrap}select{padding:12px}pre,output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}button{margin:3px}button:hover{background:#004a6b}#received article{width:100%;overflow-wrap:anywhere}img{max-width:100%}aside:empty{display:none}
 </style>
 <b>GET.WA</b><h1>Operations</h1>
 <form><input type=password placeholder="Admin key" aria-label="Admin key" autocomplete=off required><button>Connect</button></form>
 <p role=status></p>
-<main hidden><div id=counts></div><section><h2>Phones</h2><small>Pausing blocks claims. Operators can still report existing drafts.</small><aside></aside></section>
-<section><h2>Latest messages</h2><small>Last 100 requests · Confirmation is operator reported.</small><footer></footer></section></main>
+<main hidden><nav><button data-tab="queue">Overview</button><button data-tab="inbox">Inbox</button><button data-tab="access">Apps &amp; users</button><button data-tab="release">Changelog &amp; updates</button><button data-tab="builds">App builds</button><button onclick="location.reload()">Sign out</button></nav>
+<section id=inbox hidden><h2>Incoming messages</h2><div id=received></div></section>
+<section id=access hidden><h2>Access</h2>
+<div><select id=role><option>phone</option><option>app</option><option>operator</option><option>viewer</option></select>
+<input id=nickname placeholder="Name"><input type=number id=quota value=1000 aria-label="App daily limit"><button id=issue>Issue key</button></div>
+<output></output><img hidden width=280 alt="Pairing code" id=qr>
+<h3>Applications and users</h3><aside id=accounts></aside><h3>Audit</h3><pre id=audit></pre></section>
+<section id=release hidden><h2>Server updates</h2><pre id=versions></pre>
+<button data-op="check">Check now</button> <button data-op="update">Install latest verified release</button>
+<button data-op="auto-on">Enable auto-update</button> <button data-op="auto-off">Disable auto-update</button>
+<pre id=changes></pre></section>
+<section id=builds hidden><h2>Android builds</h2><pre id=buildState></pre>
+<button data-op="build">Build debug APK</button> <button data-op="signed">Build &amp; publish signed APK</button>
+<button data-file="/admin/debug">Download debug</button> <button data-file="/app">Download signed</button>
+<p>Signed builds are offered to paired release phones. Android asks before installing.</p></section>
+<article id=queue style="display:block;background:transparent">
+<div id=counts></div><section><h2>Phones</h2><small>Pausing blocks claims. Operators can still report existing drafts.</small><aside id=devices></aside></section>
+<section><h2>Message history</h2><input id=search placeholder="Reference, ID, app or state"><button id=prev>Previous</button><button id=more>Next</button><small>100 per page · Confirmation is operator reported.</small><footer></footer></section></article></main>
 <script>
 const q=s=>document.querySelector(s)
 let key=''
@@ -23,7 +40,7 @@ function add(parent,tag,text){
 }
 async function request(path,method='GET'){
  const r=await fetch('/admin/'+path,{method,headers:{'X-Admin-Key':key}})
- if(!r.ok)throw Error('Request failed ('+r.status+'). Check access or refresh.')
+ if(!r.ok)throw Error((await r.json()).detail||'Request failed '+r.status)
  return r.json()
 }
 function action(row,label,path){
@@ -33,27 +50,105 @@ async function refresh(path){
  q('p').textContent=''
  try{
  if(path)await request(path,'POST')
- const data=await request('overview')
- for(const s of ['#counts','aside','footer'])q(s).replaceChildren()
+ const data=await request('overview?q='+encodeURIComponent(q('#search').value)+'&offset='+offset)
+ for(const s of ['#counts','#devices','footer'])q(s).replaceChildren()
  for(const state of ['queued','claimed','operator_confirmed','expired']){
  const box=add(q('#counts'),'section','')
  add(box,'strong',data.counts[state]||0);add(box,'br','');add(box,'small',state.replace('_',' '))
  }
  for(const [i,p] of data.phones.entries()){
- const row=add(q('aside'),'article','')
- add(row,'span','Phone '+(i+1)+' · '+p.id)
+ const row=add(q('#devices'),'article','')
+ add(row,'span',(p.label||'Phone '+(i+1))+' · '+p.id+(p.last?' · '+p.battery+'% '+p.network+(data.now-p.last<1800?' · recent':' · stale'):''))
  add(row,'small',p.paused?'Paused':'Enabled')
+ if(p.label&&data.actor==='owner')revoke(row,'phone',p.id)
  action(row,p.paused?'Resume':'Pause','phones/'+p.id+'/'+(p.paused?'resume':'pause'))
  }
  for(const j of data.jobs){
  const row=add(q('footer'),'article','')
- add(row,'span',j.ref||j.id);add(row,'small',j.state.replace('_',' '))
+ add(row,'span',j.client+' · '+j.route+' · '+(j.ref||j.id));add(row,'small',j.state.replace('_',' '))
  if(j.state==='queued')action(row,'Cancel','jobs/'+j.id+'/cancel')
  }
  if(!data.jobs.length)add(q('footer'),'article','No messages yet')
  q('main').hidden=false;q('input').hidden=true;q('input').required=false;q('input').value=''
- q('button').textContent='Refresh'
- }catch(e){q('p').textContent=e.message;q('main').hidden=true;q('input').hidden=false;q('input').required=true}
+ q('button').textContent='Refresh';panel().catch(failure)
+ }catch(e){clearPair();key='';q('p').textContent=e.message;q('main').hidden=true;q('input').hidden=false;q('input').required=true}
 }
 q('form').onsubmit=e=>{e.preventDefault();key=q('input').value||key;refresh()}
+let tab='queue',offset=0
+function failure(e){q('p').textContent=e.message}
+async function api(url,method='GET',data=null,blob=false){
+ const r=await fetch(url,{method,headers:{'X-Admin-Key':key,'Content-Type':'application/json'},body:data?JSON.stringify(data):null})
+ if(!r.ok)throw Error((await r.json()).detail||'Unavailable')
+ return blob?r.blob():r.json()
+}
+async function panel(){
+ if(!key||tab==='queue')return
+ if(tab==='release'||tab==='builds'){
+ const r=await request('releases')
+ const online=Date.now()/1000-Number(r.manager||0)<90
+ const worker='Host manager '+(online?'online':'offline or busy')+' · '+(r.pending?'Pending '+r.pending:'No queued action')
+ q('#versions').textContent=[worker,'Running '+r.version,'Latest tag '+(r.latest||'unknown'),'Last check '+(r.checked||'never'),'Auto-update '+(r.auto||'off'),'Last scheduled backup '+(r.backup||'none'),r.result].join('\n')
+ q('#changes').textContent=r.changelog
+ q('#buildState').textContent=[worker,'Checkout '+(r.commit||'unknown'),'Last build '+(r.build||'none'),'Published '+(r.apk||'none'),r.built_commit?(r.commit===r.built_commit?'Matches checkout':'Checkout changed since build'):'No release build'].join('\n')
+ }else if(tab==='access'){
+ const r=await request('accounts')
+ q('#accounts').replaceChildren()
+ for(const a of r.accounts){
+ const row=add(q('#accounts'),'article','')
+ add(row,'span',a.name+' · '+a.role+(a.quota?' · '+a.quota+'/day':''))
+ revoke(row,a.role==='app'?'app':'staff',a.name)
+ }
+ q('#audit').textContent=r.audit.map(a=>new Date(a.ts*1000).toLocaleString()+' '+a.actor+' · '+a.action).join('\n')
+ }else{
+ const rows=await request('inbox')
+ q('#received').replaceChildren()
+ for(const m of rows)add(q('#received'),'article',m.from+' · '+(m.text?.body||m.type))
+ if(!rows.length)add(q('#received'),'small','No incoming messages')
+ }
+}
+function revoke(row,kind,name){
+ add(row,'button','Revoke').onclick=async()=>{
+ if(!confirm('Revoke '+name+'?'))return
+ try{await api('/admin/accounts/'+kind+'/'+name,'DELETE');await refresh()}catch(e){failure(e)}
+ }
+}
+function clearPair(){q('output').textContent='';q('#qr').hidden=true;URL.revokeObjectURL(q('#qr').src)}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
+ clearPair()
+ tab=b.dataset.tab
+ for(const name of ['queue','release','builds','access','inbox'])q('#'+name).hidden=name!==tab
+ q('p').textContent=''
+ panel().catch(failure)
+})
+document.querySelectorAll('[data-op]').forEach(b=>b.onclick=async()=>{
+ if(!confirm(b.textContent+'?'))return
+ try{await request('releases/'+b.dataset.op,'POST');await panel()}catch(e){failure(e)}
+})
+document.querySelectorAll('[data-file]').forEach(b=>b.onclick=async()=>{
+ try{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(await api(b.dataset.file,'GET',null,true))
+ a.download=b.dataset.file==='/app'?'get-wa.apk':'debug.apk';a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+ }catch(e){failure(e)}
+})
+let expiry
+q('#issue').onclick=async()=>{
+ try{
+ clearTimeout(expiry);clearPair()
+ const role=q('#role').value
+ if(role==='phone'&&location.protocol!=='https:')throw Error('Pairing needs the private HTTPS console')
+ const r=await api('/admin/accounts','POST',{role,name:q('#nickname').value,quota:Number(q('#quota').value)})
+ if(role==='phone'){
+ const img=await api('/admin/qr','POST',{value:location.origin+'#'+r.key},true)
+ q('#qr').src=URL.createObjectURL(img);q('#qr').hidden=false
+ q('output').textContent='Scan once within five minutes'
+ }else q('output').textContent='Copy now · '+r.key
+ expiry=setTimeout(clearPair,300000);await panel()
+ }catch(e){failure(e)}
+}
+q('#search').onchange=()=>{offset=0;refresh()}
+q('#prev').onclick=()=>{offset=Math.max(0,offset-100);refresh()}
+q('#more').onclick=()=>{offset+=100;refresh()}
+setInterval(()=>{if(['release','builds'].includes(tab))panel().catch(failure)},10000)
 </script></html>

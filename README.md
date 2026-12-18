@@ -1,59 +1,72 @@
 # GET.WA
 
-Self-hosted Android operator queue for WhatsApp Business. Pilot only. One trusted application and multiple phones sharing its queue. Separate database and keys from GET.SMS.
+Standalone WhatsApp Business gateway. [Changelog](CHANGELOG.md) · [Host manager](ops/manager.py) · [Android source](android/src/main)
 
-## Standalone Docker deployment
+**Pilot status.** The phone route opens a draft on Android. A person taps Send and reports the outcome. The Android application cannot confirm delivery, read conversations or silently send messages. Use the optional Meta Cloud API for unattended sends, inbound webhooks, authentication templates and receipts. There is no dependency on GET.SMS or GET.RIDE.
 
-This service has no GET.SMS or GET.RIDE dependencies. For a new installation on a Mac mini with Python 3 and Docker Compose:
+## Install on a dedicated Mac checkout
+
+Requires Python 3.12, Git and Docker Compose. For a new installation:
 
 ```sh
+git clone https://github.com/getgroupmy/get.wa.git
+cd get.wa
+umask 077
 python3 setup_keys.py
+mkdir -p apk backups
 docker compose up -d --build
 curl -f http://127.0.0.1:8765/health
 ```
 
-Keep .env private and backed up. The generator refuses to overwrite it. Existing installations must reuse their DATA_KEY and migrate their SQLite file before switching to the new named volume. Use a private HTTPS proxy for Android access. Never share the admin or application key with a phone.
+Keep .env off Git and in a secure backup. The generator will not overwrite it. For an existing pilot, save a consistent database copy first, keep all existing keys and the same Compose project/volume, and append MANAGER_KEY as a new random 64-character hex value. Schema migration runs on first database access. SQLite runs locally. Make sure UID 10001 can write the backup mount. Never run compose down -v on live data.
 
-- /admin accepts ADMIN_KEY. Refresh to see counts and the latest 100 jobs. Cancel only before claim. Phone numbering follows PHONE_KEYS order. Pause blocks claims, including reopening an existing claim, but permits reports. It cannot withdraw a draft.
-- / is the phone queue. Add phones by appending distinct comma-separated random hex keys to PHONE_KEYS in .env and running docker compose up -d again.
-- /docs provides the API schema. Use opaque references because they appear in the console.
-- docker compose down retains the queue volume. Back up the stopped volume and keys separately.
+Use private TLS with an authenticated network or VPN for the console, phone and clients. Port 8765 binds only to loopback. Limit request sizes and rates at the proxy. Do not log credentials, query strings or request bodies. Only /meta should be reachable from Meta. [Tunnel sample](ops/cloudflared.example.yml) is a template, not an active tunnel. Set a separate private origin for the phone. Preserve authentication headers and disable caching.
 
-## Alternative local Python run
+## Operator guide
 
-Use Python 3.12. Generate keys once and keep them in a secret manager. Restore the same values on restart. PHONE_KEYS accepts comma-separated unique keys, one per phone. Keep DATA_KEY private and backed up.
+- /admin accepts ADMIN_KEY. The owner issues app, operator and viewer keys and single-use phone QR codes. Copy new keys immediately. Viewers see queue metadata. Operators can also pause, cancel and read the shared inbox. Owners manage access and releases. Use a fresh app name after revocation. Cancel queued work separately when revoking an app. Rotate bootstrap credentials via .env and recreate containers. Revoking a device cannot retract a draft.
+- / is the fallback web client for PHONE_KEYS (comma-separated distinct random keys). /docs lists the API. Keep each phone key on one device only.
+- In App builds, build and download debug for trials or publish a signed release for paired devices. Install on a dedicated Android phone with WhatsApp Business, scan the pairing QR within five minutes, check the origin, then claim a message. Verify chat history before opening a resumed draft. After sending, record the outcome. The scheduled heartbeat resumes after reboot subject to Android scheduling and battery restrictions. No background send.
+- Any eligible phone may pull the next job. Use device_id to restrict it. Unclaimed jobs remain available if a phone goes offline. Claimed drafts stay bound until report or expiry to avoid duplicate sends. Paused phones can report. Expiry cannot recall an opened draft. Recent heartbeat means within 30 minutes.
+- Use opaque references. Metadata persists. Terminal jobs drop the encrypted payload. The worker deletes inbox content and events after 30 days. Backup copies may retain older content. Audit is local and mutable.
 
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python test_gateway.py
-export ADMIN_KEY=$(openssl rand -hex 32)
-export APP_KEY=$(openssl rand -hex 32)
-export PHONE_KEYS=$(openssl rand -hex 32)
-export DATA_KEY=$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')
-umask 077
-uvicorn gateway:app --host 127.0.0.1 --port 8765
-```
+## API
 
-Port 8765 is an example. Set DB to a persistent local SQLite path (default wa.db). Put a private HTTPS reverse proxy in front of localhost for phone access. Disable request body and credential logging. Keep the pilot off the public internet.
-
-## Trial
-
-Use your own consenting test number. From another shell with APP_KEY available:
+Send X-API-Key with each request. The bootstrap key belongs to default. Set DEFAULT_QUOTA for its rolling 24-hour limit (10000 by default). Other apps have individual quotas. A reference is reserved within one app even after completion.
 
 ```sh
 curl http://127.0.0.1:8765/v1/messages -H "X-API-Key: $APP_KEY" -H 'Content-Type: application/json' \
   -d '{"to":"+60123456789","body":"Your driver has arrived.","external_ref":"ride-1042-arrival"}'
-curl http://127.0.0.1:8765/v1/messages/MESSAGE_ID -H "X-API-Key: $APP_KEY"
 ```
 
-Open the private HTTPS root in Chrome on Android with WhatsApp Business signed in. Enter the individual device key, claim, open the draft, verify the business account, recipient and text, then tap Send. Return to record the result. Validate this intent on your phone before rollout, including with both WhatsApp apps installed. If the draft fails to open, check chat history and record skipped or uncertain as appropriate.
+Use a consenting test recipient. GET /v1/messages/{id} returns scoped status. POST /v1/messages/batch accepts a JSON array of 1–100 messages atomically. Set ttl_minutes (1–1440), channel (support or transactional) and route (phone or cloud). For cloud media include media (image, document or video), media_url (HTTPS) and body caption. For approved templates pass template, language, parameters (body strings) and body as a local description. Only use free-form messages in permitted conversations.
 
-## Contract and limits
+## Optional Meta integration
 
-- GET.SMS-style request subset. Use transactional or support, 1–1000 characters, ttl_minutes 1–1440 (default 30). Use unique opaque external_ref values for retry deduplication. References remain reserved after completion. Without a reference each request creates a job.
-- POST /gateway/claim with X-Device-Key returns the same active job to its phone until reported or expired. POST /gateway/report takes id and outcome. Poll GET /v1/messages/{id} with X-API-Key for queued, claimed, operator_confirmed, skipped, uncertain or expired.
-- No automatic reassignment after handoff. A lost phone leaves its claim until expiry. Check chat history before resending. Expiry cannot recall an opened draft. Operator confirmation is self-reported. No provider receipts.
-- Phone and body are encrypted together. Reports clear the payload and expiry clears it on the next database operation. IDs, reference, deadlines, state and hashed device identifier remain. Protect database backups and the phone, where draft data is visible.
-- No native APK, inbound sync, unattended OTP, webhooks, per-client isolation, rate limits or role-based administration yet. Keep automated OTP on GET.SMS. No changes required to GET.RIDE for standalone testing.
+Add META_TOKEN, META_PHONE_ID, META_VERSION (supported vNN.N), META_SECRET (app secret), META_VERIFY (random verification token), INBOX_CLIENT (one application name, default default), OTP_TEMPLATE and OTP_LANGUAGE to .env. Set the Meta callback URL to the public HTTPS /meta and subscribe the business account to messages. Use an approved authentication template with one body parameter and copy-code URL button. Recreate gateway and worker after changes. Cloud jobs are never claimed by phones. The worker retries connection failures and HTTP 429 up to three total attempts. Ambiguous outcomes become uncertain and require review. No automatic cross-channel resend.
+
+POST /v1/otp accepts {"to":"+60123456789"}. POST /v1/otp/verify accepts {"id":"returned-id","code":"123456"}. Five attempts, five minutes, one use. Bind IDs to user sessions in the calling application. The queue temporarily contains encrypted codes. Verification uses a keyed digest. GET /v1/inbox returns the latest 100 events for the configured inbox client only. One shared sending number per instance.
+
+For outbound event notifications set HOOKS in .env as single-quoted JSON mapping application names to {"url":"https://example.org/events","secret":"at-least-32-random-characters-here"}. Configure only trusted endpoints. Verify X-GetWA-Signature against sha256= plus hex HMAC-SHA256 over X-GetWA-Timestamp, a dot and the raw body. Reject stale timestamps, deduplicate event_id and tolerate out-of-order delivery. Six attempts within 24 hours. Remove hooks when retiring clients. No message bodies in notifications.
+
+## Changelog, update checks and auto-update
+
+Run one host manager outside Docker from a dedicated, clean, disposable deployment clone. Keep credentials, keystores and backups outside tracked files. The manager needs Git origin access, Docker and the local gateway. Run under a supervised service with restart on failure. The browser never receives host credentials or Docker socket access.
+
+```sh
+export WA_SIGNER=YOUR_TRUSTED_GPG_SIGNING_SUBKEY_FINGERPRINT
+export WA_DAILY_BACKUP=1
+sh ops/start.sh
+```
+
+Import the trusted public signing key into the host keyring first. The owner can request a check, install or enable automatic updates under Changelog & updates. Requests are asynchronous. Manager polling is about 10 seconds and stable tag checks run every six hours. Auto-update defaults off. A check lists the highest numeric vX.Y.Z remote tag. Installation requires a newer signed annotated tag from the pinned signer, matching VERSION and a descendant commit. Commit VERSION and CHANGELOG.md before tagging. Avoid automatic updates across incompatible schema changes. A failed health check switches back to the prior commit and rebuilds. Database rollback is manual to protect newer messages. If rollback fails stop traffic, inspect logs and restore from a verified snapshot. The manager switches to detached HEAD. Never use a development checkout.
+
+Set BACKUP_PATH in .env to a mounted and writable encrypted Synology directory or sync local snapshots separately. Check the mount and arrange retention. Run sh ops/backup.sh for an immediate copy. Test restore on an isolated volume with the original DATA_KEY before relying on it. Stop both services before replacing a database and preserve the current volume separately.
+
+## Android builds
+
+Install JDK 17, Gradle 8.9 and Android SDK 35 with accepted licenses, ANDROID_HOME and JAVA_HOME. Use gradle -p android assembleDebug or the owner dashboard. Debug builds have an independent application ID. For signed builds provide WA_SIGN_FILE (absolute keystore path), WA_SIGN_STORE, WA_SIGN_ALIAS and WA_SIGN_PASSWORD to the manager via a secure launcher. Back up signing credentials outside the repository. The owner publishing action builds the checked-out revision locally, replaces the signed APK under apk/ and advertises the build code on heartbeat. Reuse the same signing key. The release client checks at launch and on demand, downloads via authenticated /app, and opens Android's installer with user approval. Debug APKs are owner-only. Do not install debug builds on production phones.
+
+## Validation
+
+Use python3 -m venv .venv, install requirements.txt in it, then run python -m unittest -v. Tests use temporary databases, mocked Meta calls and simulated host operations. Verify real Android pairing, both WhatsApp packages, interrupted handoff, reboot, signed upgrade, webhook challenge, test-number delivery, backup restore and rollback in staging. A GitHub self-hosted verification runner needs the same Python and Android prerequisites. Do not give a CI runner production keys.

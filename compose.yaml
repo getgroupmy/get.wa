@@ -5,11 +5,23 @@ services:
     restart: unless-stopped
     ports: ["127.0.0.1:8765:8765"]
     env_file: .env
-    volumes: ["queue:/data"]
+    volumes:
+      - queue:/data
+      - ./apk:/apk:ro
+      - ${BACKUP_PATH:-./backups}:/backups
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8765/health',timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
+  worker:
+    build: .
+    command: ["python","worker.py"]
+    restart: unless-stopped
+    env_file: .env
+    volumes: ["queue:/data"]
+    depends_on:
+      gateway:
+        condition: service_healthy
 volumes:
   queue:

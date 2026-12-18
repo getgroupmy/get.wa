@@ -33,6 +33,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           accept-android-sdk-licenses: false
+          packages: ''
       - name: Check Android SDK
         run: |
           test -f "$ANDROID_HOME/platforms/android-35/android.jar" || sdkmanager "platforms;android-35" "build-tools;35.0.0"

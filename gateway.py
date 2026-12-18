@@ -10,7 +10,8 @@ app = FastAPI()
 api_key = os.environ['APP_KEY']
 phones = os.environ['PHONE_KEYS'].split(',')
 cipher = Fernet(os.environ['DATA_KEY'])
-keys = [api_key, *phones]
+admin = os.getenv('ADMIN_KEY')
+keys = [api_key, *phones] + ([admin] if admin else [])
 if len(set(keys)) != len(keys) or any(not re.fullmatch('[A-Za-z0-9_-]{32,128}', k) for k in keys):
     raise ValueError('Configure distinct random keys of at least 32 characters')
 
@@ -31,6 +32,7 @@ def db():
             con.execute('''CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY, ref TEXT UNIQUE, payload BLOB, state TEXT,
                 owner TEXT, deadline INTEGER)''')
+            con.execute("CREATE TABLE IF NOT EXISTS paused(owner TEXT PRIMARY KEY)")
             con.execute("UPDATE jobs SET state='expired',payload=NULL WHERE deadline<=? AND state IN ('queued','claimed')",(int(time.time()),))
             yield con
     finally:
@@ -89,6 +91,8 @@ def device(key):
 def claim(x_device_key: str = Header()):
     owner = device(x_device_key)
     with db() as c:
+        if c.execute("SELECT 1 FROM paused WHERE owner=?", (owner,)).fetchone():
+            raise HTTPException(403, 'Device paused')
         row = c.execute("""SELECT * FROM jobs WHERE state='queued' OR
             (state='claimed' AND owner=?) ORDER BY state='claimed' DESC,rowid LIMIT 1""",(owner,)).fetchone()
         if not row:
@@ -113,3 +117,47 @@ def report(r: Report,x_device_key: str = Header()):
 @app.get('/')
 def home():
     return FileResponse('phone.html')
+
+@app.get('/health')
+def health():
+    with db():
+        return {'status':'ok'}
+
+@app.get('/admin')
+def console():
+    return FileResponse('admin.html')
+
+def authorize(key):
+    if not admin:
+        raise HTTPException(503,'Set ADMIN_KEY to enable the console')
+    auth(key,[admin])
+
+@app.get('/admin/overview')
+def overview(x_admin_key: str = Header()):
+    authorize(x_admin_key)
+    with db() as c:
+        paused = {r[0] for r in c.execute('SELECT owner FROM paused')}
+        counts = dict(c.execute('SELECT state,count(*) FROM jobs GROUP BY state'))
+        rows = c.execute('SELECT id,ref,state,deadline FROM jobs ORDER BY rowid DESC LIMIT 100')
+        return dict(counts=counts, jobs=[dict(r) for r in rows],
+                    phones=[dict(id=device(k)[:12],paused=device(k) in paused) for k in phones])
+
+@app.post('/admin/phones/{identifier}/{action}')
+def toggle(identifier:str, action:Literal['pause','resume'], x_admin_key:str=Header()):
+    authorize(x_admin_key)
+    matches = [device(k) for k in phones if device(k)[:12]==identifier]
+    if len(matches)!=1:
+        raise HTTPException(404)
+    with db() as c:
+        sql = 'INSERT OR IGNORE INTO paused VALUES(?)' if action=='pause' else 'DELETE FROM paused WHERE owner=?'
+        c.execute(sql,matches)
+    return {'paused':action=='pause'}
+
+@app.post('/admin/jobs/{mid}/cancel')
+def cancel(mid:str,x_admin_key:str=Header()):
+    authorize(x_admin_key)
+    with db() as c:
+        if not c.execute("""UPDATE jobs SET state='cancelled',payload=NULL
+                          WHERE id=? AND state='queued'""",(mid,)).rowcount:
+            raise HTTPException(409,'Only queued messages can be cancelled')
+    return {'status':'cancelled'}

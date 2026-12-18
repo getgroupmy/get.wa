@@ -1,0 +1,59 @@
+<!doctype html><html lang=en><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>GET.WA | Operations</title>
+<style>
+*{box-sizing:border-box}body{margin:5vh auto;max-width:960px;padding:18px;font:16px system-ui;color:#102f44;background:#f0f6fa}
+b{color:#0075a6;letter-spacing:2px}h1{letter-spacing:-1px}section,form,article{padding:18px;background:white;border-radius:16px;margin:12px 0}
+form,div,article{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+input,button{padding:12px;border:1px solid #c5dae4;border-radius:9px;font:inherit;max-width:100%}
+input,span{flex:1;min-width:0;overflow-wrap:anywhere}button{background:#006c96;color:white;cursor:pointer}
+article{border-top:1px solid #e5edf2;border-radius:0;padding:12px 0}small{color:#507081}strong{font-size:28px}
+#counts section{flex:1;min-width:130px}p{color:#944100}
+</style>
+<b>GET.WA</b><h1>Operations</h1>
+<form><input type=password placeholder="Admin key" aria-label="Admin key" autocomplete=off required><button>Connect</button></form>
+<p role=status></p>
+<main hidden><div id=counts></div><section><h2>Phones</h2><small>Pausing blocks claims. Operators can still report existing drafts.</small><aside></aside></section>
+<section><h2>Latest messages</h2><small>Last 100 requests · Confirmation is operator reported.</small><footer></footer></section></main>
+<script>
+const q=s=>document.querySelector(s)
+let key=''
+function add(parent,tag,text){
+ const node=document.createElement(tag);node.textContent=text;parent.append(node);return node
+}
+async function request(path,method='GET'){
+ const r=await fetch('/admin/'+path,{method,headers:{'X-Admin-Key':key}})
+ if(!r.ok)throw Error('Request failed ('+r.status+'). Check access or refresh.')
+ return r.json()
+}
+function action(row,label,path){
+ add(row,'button',label).onclick=()=>{if(confirm(label+'?')) refresh(path)}
+}
+async function refresh(path){
+ q('p').textContent=''
+ try{
+ if(path)await request(path,'POST')
+ const data=await request('overview')
+ for(const s of ['#counts','aside','footer'])q(s).replaceChildren()
+ for(const state of ['queued','claimed','operator_confirmed','expired']){
+ const box=add(q('#counts'),'section','')
+ add(box,'strong',data.counts[state]||0);add(box,'br','');add(box,'small',state.replace('_',' '))
+ }
+ for(const [i,p] of data.phones.entries()){
+ const row=add(q('aside'),'article','')
+ add(row,'span','Phone '+(i+1)+' · '+p.id)
+ add(row,'small',p.paused?'Paused':'Enabled')
+ action(row,p.paused?'Resume':'Pause','phones/'+p.id+'/'+(p.paused?'resume':'pause'))
+ }
+ for(const j of data.jobs){
+ const row=add(q('footer'),'article','')
+ add(row,'span',j.ref||j.id);add(row,'small',j.state.replace('_',' '))
+ if(j.state==='queued')action(row,'Cancel','jobs/'+j.id+'/cancel')
+ }
+ if(!data.jobs.length)add(q('footer'),'article','No messages yet')
+ q('main').hidden=false;q('input').hidden=true;q('input').required=false;q('input').value=''
+ q('button').textContent='Refresh'
+ }catch(e){q('p').textContent=e.message;q('main').hidden=true;q('input').hidden=false;q('input').required=true}
+}
+q('form').onsubmit=e=>{e.preventDefault();key=q('input').value||key;refresh()}
+</script></html>

@@ -1,5 +1,5 @@
 import os,time,json,hmac,httpx,logging
-from gateway import db,Message,cipher
+from gateway import db,Message,cipher,monitor
 
 def payload(m,mid,otp):
     data=dict(messaging_product='whatsapp',to=m.to[1:],biz_opaque_callback_data=mid)
@@ -71,8 +71,13 @@ def deliver(hooks):
 if __name__=='__main__':
     hooks=json.loads(os.getenv('HOOKS','{}'))
     next_cleanup=0
+    next_monitor=0
     while True:
         try:
+            if time.time()>=next_monitor:
+                with db() as c:
+                    monitor(c)
+                next_monitor=time.time()+60
             if time.time()>=next_cleanup:
                 with db() as c:
                     c.execute('DELETE FROM inbox WHERE ts<unixepoch()-2592000')

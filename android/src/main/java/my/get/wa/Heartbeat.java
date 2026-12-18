@@ -36,8 +36,14 @@ public class Heartbeat extends JobService {
         String network=n==null?"unknown":n.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?"WiFi":
             n.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)?"mobile":"other";
         int b=c.getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        JSONObject status=new JSONObject().put("network",network).put("battery",Math.max(-1,b));
+        if (Build.VERSION.SDK_INT >= 27 && p.getBoolean("countEnabled",false) && p.contains("activeCount")
+                && c.getSystemService(android.app.NotificationManager.class)
+                .isNotificationListenerAccessGranted(new ComponentName(c,Signals.class))) {
+            status.put("notifications",p.getInt("activeCount",0));
+        }
         return post(p.getString("base",""),"heartbeat",p.getString("key",""),
-            new JSONObject().put("network",network).put("battery",Math.max(-1,b)));
+            status);
     }
     public boolean onStartJob(JobParameters params){
         new Thread(()->{

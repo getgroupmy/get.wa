@@ -66,6 +66,18 @@ public class Main extends Activity {
                 });
             }));
             button("Check for updates",v->check());
+            boolean enabled=prefs.getBoolean("countEnabled",false);
+            button(enabled?"Stop sharing notification count":"Share notification count",v->{
+                new AlertDialog.Builder(this).setMessage(enabled?
+                    "Stop sharing counts? Also revoke GET.WA notification access in Android settings.":
+                    "Android notification access covers all apps. GET.WA reports only the number of active WhatsApp Business message notifications to your server at heartbeat. It does not send names or message text. Enable only on a dedicated phone.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Open settings",(dialog,which)->{
+                        prefs.edit().putBoolean("countEnabled",!enabled).remove("activeCount").apply();
+                        render();
+                        try {startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));}
+                        catch(ActivityNotFoundException e){note.setText("Notification settings unavailable");}
+                    }).show();
+            });
         }else{
             label(current.optString("to")+"\n"+current.optString("body"));
             label("Check chat history before retrying. Tap Send in WhatsApp, then return to record the outcome.");

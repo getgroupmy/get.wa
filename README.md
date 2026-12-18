@@ -4,7 +4,18 @@ Standalone WhatsApp Business gateway. [Changelog](CHANGELOG.md) · [Host manager
 
 **Pilot status.** The phone route opens a draft on Android. A person taps Send and reports the outcome. The Android application cannot confirm delivery, read conversations or silently send messages. Use the optional Meta Cloud API for unattended sends, inbound webhooks, authentication templates and receipts. There is no dependency on GET.SMS or GET.RIDE.
 
-## Install on a dedicated Mac checkout
+## Deploy on a dedicated Mac
+
+After cloning, run `sh ops/deploy.sh` from a clean deployment checkout with Docker running. It checks the local port for first startup, preserves existing credentials, snapshots a running compatible gateway, starts Compose, checks the version, and runs one manager in the foreground. Stop an existing manager first. Use a supervisor to restart it after reboot. For older installations without backup.py, back up manually before migrating. Set signing and backup configuration below before starting the manager. The script cannot provision external DNS, tunnel credentials or NAS mounts.
+
+## Console and phone behavior
+
+- Overview shows all-time totals, a 24-hour breakdown by application, transport and state, and recent heartbeat transitions. The worker checks once a minute. A gap of 30 minutes triggers device_stale and a new heartbeat triggers device_recent. These events also go to the default app hook with the device identifier. A delayed heartbeat alone cannot prove a phone is disconnected.
+- After pairing, Android 8.1+ users may opt into sharing the count of active WhatsApp Business message notifications. Android notification access is broad. Use dedicated phones only. No names or notification text are sent. Counts can differ from unread messages. Disable sharing and revoke access in system settings to stop. For actual incoming conversations use the signed Meta webhook.
+- Inbox groups the last 100 inbound events by sender. Reply opens Send with that number. Check the route before confirming. The default phone route opens a draft. Console sends use the default application and its quota. The worker sends cloud replies only if configured.
+- The phone queue gives a connected, unpaused and less busy device with at least 15% battery a ten-second head start based on jobs created in the last hour. Other eligible phones may then claim the job. Targeted and already claimed jobs do not move. Use a new reference only after verifying chat history.
+
+## Manual install on a dedicated Mac checkout
 
 Requires Python 3.12, Git and Docker Compose. For a new installation:
 

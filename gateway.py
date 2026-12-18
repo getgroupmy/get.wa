@@ -49,7 +49,7 @@ async def private(request, call_next):
     if not size.isdecimal() or len(size)>10 or int(size)>2_000_000:
         return Response(status_code=413)
     response = await call_next(request)
-    response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+    response.headers.update({'X-Content-Type-Options':'nosniff','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Cache-Control':'no-store','Referrer-Policy':'no-referrer',
                              'X-Frame-Options':'DENY'})
     return response
 
@@ -65,6 +65,9 @@ def db():
                 owner TEXT, deadline INTEGER)''')
             con.execute("CREATE TABLE IF NOT EXISTS paused(owner TEXT PRIMARY KEY)")
             initialize(con)
+            con.execute("""CREATE TABLE IF NOT EXISTS presence(
+                id TEXT PRIMARY KEY, recent INTEGER, notifications INTEGER, updated INTEGER)""")
+            con.execute("CREATE INDEX IF NOT EXISTS jobs_recent ON jobs(created,owner)")
             con.execute("DELETE FROM pairing WHERE expires<=unixepoch()")
             con.execute("DELETE FROM codes WHERE expires<=unixepoch()")
             con.execute("UPDATE jobs SET state='uncertain',payload=NULL WHERE state='sending' AND due<unixepoch()-120")
@@ -173,7 +176,9 @@ def inventory(c):
     records={r['id']:dict(r) for r in c.execute("SELECT * FROM devices WHERE removed=0")}
     ids=[digest(k) for k in phones]
     paused={r[0] for r in c.execute("SELECT owner FROM paused")}
-    return [dict(records.get(k,{}),id=k[:12],paused=k in paused) for k in dict.fromkeys(ids+list(records))]
+    signals={r['id']:dict(r) for r in c.execute("SELECT * FROM presence")}
+    return [dict(records.get(k,{}),id=k[:12],paused=k in paused,
+                 notifications=signals.get(k,{}).get('notifications')) for k in dict.fromkeys(ids+list(records))]
 
 @app.post('/gateway/claim')
 def claim(x_device_key: str = Header()):
@@ -181,8 +186,16 @@ def claim(x_device_key: str = Header()):
         owner=device(x_device_key,c)
         if c.execute("SELECT 1 FROM paused WHERE owner=?", (owner,)).fetchone():
             raise HTTPException(403, 'Device paused')
-        row = c.execute("""SELECT * FROM jobs WHERE (state='queued' AND route='phone' AND (target IS NULL OR target=?)) OR
-            (state='claimed' AND owner=?) ORDER BY state='claimed' DESC,priority DESC,rowid LIMIT 1""",(owner[:12],owner)).fetchone()
+        # Give a less busy, recently seen phone a short head start on unassigned work.
+        prefer_other=c.execute("""WITH loads AS (
+            SELECT owner,count(*) AS n FROM jobs WHERE created>unixepoch()-3600 AND owner IS NOT NULL GROUP BY owner
+          ) SELECT 1 FROM devices d LEFT JOIN loads l ON d.id=l.owner
+          WHERE d.id<>? AND removed=0 AND last>unixepoch()-1800 AND battery>=15
+          AND NOT EXISTS(SELECT 1 FROM paused WHERE owner=d.id)
+          AND NOT EXISTS(SELECT 1 FROM jobs WHERE owner=d.id AND state='claimed')
+          AND coalesce(l.n,0)<coalesce((SELECT n FROM loads WHERE owner=?),0) LIMIT 1""",(owner,owner)).fetchone()
+        row = c.execute("""SELECT * FROM jobs WHERE (state='queued' AND route='phone' AND (target=? OR (target IS NULL AND created<=unixepoch()-?))) OR
+            (state='claimed' AND owner=?) ORDER BY state='claimed' DESC,priority DESC,rowid LIMIT 1""",(owner[:12],10 if prefer_other else 0,owner)).fetchone()
         if not row:
             return None
         c.execute("UPDATE jobs SET state='claimed',owner=? WHERE id=?",(owner,row['id']))
@@ -230,11 +243,15 @@ def authorize(key,read=False):
 def overview(x_admin_key: str = Header(),q:str="",offset:int=0):
     actor=authorize(x_admin_key,True)
     with db() as c:
-        paused = {r[0] for r in c.execute('SELECT owner FROM paused')}
+        monitor(c)
+        stats=[dict(r) for r in c.execute('''SELECT client,route,state,count(*) AS total,sum(attempts) AS attempts
+            FROM jobs WHERE created>=unixepoch()-86400 GROUP BY client,route,state ORDER BY total DESC''')]
+        alerts=[dict(r) for r in c.execute("SELECT ts,job,state FROM events WHERE state IN ('device_recent','device_stale') ORDER BY n DESC LIMIT 20")]
         counts = dict(c.execute('SELECT state,count(*) FROM jobs GROUP BY state'))
         rows=c.execute("""SELECT id,ref,state,deadline,client,route FROM jobs
           WHERE instr(coalesce(ref,'')||id||client||state,?) ORDER BY rowid DESC LIMIT 100 OFFSET ?""",(q,offset))
-        return dict(counts=counts, jobs=[dict(r) for r in rows],
+        viewer=c.execute("SELECT 1 FROM staff WHERE name=? AND role='viewer'",(actor,)).fetchone() is not None
+        return dict(viewer=viewer,counts=counts,stats=stats,alerts=alerts, jobs=[dict(r) for r in rows],
                     phones=inventory(c),actor=actor,version=VERSION,now=int(time.time()))
 
 @app.post('/admin/phones/{identifier}/{action}')
@@ -341,6 +358,7 @@ def pair(x_pair_key:str=Header()):
 class Pulse(BaseModel):
     battery:int=Field(ge=-1,le=100)
     network:str=Field(max_length=32)
+    notifications:int|None=Field(None,ge=0,le=100000)
 
 @app.post('/gateway/heartbeat')
 def heartbeat(p:Pulse,x_device_key:str=Header()):
@@ -348,6 +366,7 @@ def heartbeat(p:Pulse,x_device_key:str=Header()):
         owner=device(x_device_key,c)
         if x_device_key not in phones:
             c.execute('UPDATE devices SET last=unixepoch(),battery=?,network=? WHERE id=?',(p.battery,p.network,owner))
+            presence(c,owner,1,p.notifications)
         return dict(version=VERSION,apk=setting(c,'apk',''))
 
 def setting(c,k,default=None):
@@ -500,3 +519,32 @@ def debug(x_admin_key:str=Header()):
     if not Path('/apk/debug.apk').is_file():
         raise HTTPException(404)
     return FileResponse('/apk/debug.apk',filename='debug.apk')
+
+def presence(c,owner,recent,notifications):
+    previous=c.execute('SELECT recent FROM presence WHERE id=?',(owner,)).fetchone()
+    c.execute('INSERT OR REPLACE INTO presence VALUES(?,?,?,unixepoch())',(owner,recent,notifications))
+    if not previous or previous[0]!=recent:
+        c.execute("INSERT INTO events(ts,client,job,state) VALUES(unixepoch(),'default',?,?)",
+                  (owner[:12],'device_recent' if recent else 'device_stale'))
+
+def monitor(c):
+    for r in c.execute("""SELECT d.id FROM devices d JOIN presence p ON d.id=p.id
+        WHERE removed=0 AND p.recent=1 AND last<=unixepoch()-1800""").fetchall():
+        presence(c,r[0],0,None)
+
+class Compose(BaseModel):
+    to:str=Field(max_length=32)
+    body:str=Field(min_length=1,max_length=1000)
+    route:Literal['phone','cloud']='phone'
+    ref:str=Field(pattern='^[a-f0-9]{32}$')
+
+@app.post('/admin/send')
+def send_admin(m:Compose,x_admin_key:str=Header()):
+    actor=authorize(x_admin_key)
+    if not m.body.strip():
+        raise HTTPException(422,'Enter a message')
+    with db() as c:
+        job=put(c,client(c,api_key),Message(to=m.to,body=m.body,route=m.route,
+                  channel='support',external_ref='console-'+m.ref))
+        log(c,actor,'queue '+m.route+' '+job['id'])
+        return job

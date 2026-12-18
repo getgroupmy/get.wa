@@ -94,3 +94,55 @@ class Features(unittest.TestCase):
             c.execute('CREATE TABLE jobs(id TEXT PRIMARY KEY,ref TEXT UNIQUE,payload BLOB,state TEXT,owner TEXT,deadline INTEGER)')
             c.execute("INSERT INTO jobs VALUES('old','ref',NULL,'skipped',NULL,0)")
         self.assertEqual(client.get('/v1/messages/old',headers=api).json()['status'],'skipped')
+
+    def test_console_compose(self):
+        viewer={'X-Admin-Key':issue('viewer','observer')}
+        operator={'X-Admin-Key':issue('operator','desk')}
+        data=dict(message,ref='1'*32)
+        def send(h):
+            return client.post('/admin/send',headers=h,json=data)
+        self.assertEqual(send(viewer).status_code,403)
+        item=send(operator).json()
+        self.assertEqual(item['status'],'queued')
+        self.assertEqual(send(operator).json(),item)
+        report=client.get('/admin/overview',headers=viewer).json()
+        self.assertTrue(report['viewer'])
+        self.assertEqual(report['stats'][0]['total'],1)
+        self.assertNotIn('body',report['jobs'][0])
+
+    def test_phone_transitions(self):
+        pairing=issue('phone','Desk')
+        key=client.post('/gateway/pair',headers={'X-Pair-Key':pairing}).json()['key']
+        pulse=dict(network='mobile',battery=80,notifications=3)
+        def beat():
+            return client.post('/gateway/heartbeat',headers={'X-Device-Key':key},json=pulse)
+        def view():
+            return client.get('/admin/overview',headers=owner).json()
+        beat()
+        beat()
+        self.assertEqual(len(view()['alerts']),1)
+        self.assertEqual(view()['phones'][-1]['notifications'],3)
+        with gateway.db() as c:
+            c.execute("UPDATE devices SET last=unixepoch()-1801")
+        self.assertEqual(view()['alerts'][0]['state'],'device_stale')
+        self.assertIsNone(view()['phones'][-1]['notifications'])
+        pulse.pop('notifications')
+        beat()
+        self.assertEqual([e['state'] for e in view()['alerts']],['device_recent','device_stale','device_recent'])
+
+    def test_balance_and_fallback(self):
+        def claim(h):
+            return client.post('/gateway/claim',headers=h).json()
+        first=client.post('/v1/messages',headers=api,json=message).json()
+        self.assertEqual(claim(phones[0])['id'],first['id'])
+        client.post('/gateway/report',headers=phones[0],json=dict(id=first['id'],outcome='skipped'))
+        pairing=issue('phone','Idle')
+        key=client.post('/gateway/pair',headers={'X-Pair-Key':pairing}).json()['key']
+        second={'X-Device-Key':key}
+        client.post('/gateway/heartbeat',headers=second,json=dict(network='wifi',battery=90))
+        pending=client.post('/v1/messages',headers=api,json=message).json()
+        self.assertIsNone(claim(phones[0]))
+        with gateway.db() as c:
+            c.execute('UPDATE jobs SET created=unixepoch()-11 WHERE id=?',(pending['id'],))
+        self.assertEqual(claim(phones[0])['id'],pending['id'])
+        self.assertIsNone(claim(second))

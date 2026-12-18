@@ -2,19 +2,43 @@
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>GET.WA | Operations</title>
 <style>
-*{box-sizing:border-box}body{margin:5vh auto;max-width:960px;padding:18px;font:16px system-ui;color:#102f44;background:#f0f6fa}
-b{color:#0075a6;letter-spacing:2px}h1{letter-spacing:-1px}section,form,article{padding:18px;background:white;border-radius:16px;margin:12px 0}
-form,div,article{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-input,button{padding:12px;border:1px solid #c5dae4;border-radius:9px;font:inherit;max-width:100%}
-input,span{flex:1;min-width:0;overflow-wrap:anywhere}button{background:#006c96;color:white;cursor:pointer}
-article{border-top:1px solid #e5edf2;border-radius:0;padding:12px 0}small{color:#507081}strong{font-size:28px}
-#counts section{flex:1;min-width:130px}p{color:#944100}
-[hidden]{display:none!important}nav{display:flex;gap:8px;flex-wrap:wrap}select{padding:12px}pre,output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}button{margin:3px}button:hover{background:#004a6b}#received article{width:100%;overflow-wrap:anywhere}img{max-width:100%}aside:empty{display:none}
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#16202c; --mute:#667085; --line:#e3e6eb; --brand:#1769aa;
+          --ok:#12805c; --bad:#c0362c; --warn:#b26a00; --info:#3b5bdb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10151b; --card:#19212b; --ink:#e8edf3; --mute:#93a0b1; --line:#2a3542; --brand:#5aa9e6;
+            --ok:#3ecf9a; --bad:#ff7b72; --warn:#f0b34a; --info:#8da2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0 8px 0 0; }
+  header h1 span { color:var(--brand); }
+  nav { display:flex; gap:2px; flex-wrap:wrap; }
+  nav button { background:none; border:0; color:var(--mute); padding:8px 11px; border-radius:8px; font:inherit; cursor:pointer; }
+  nav button.on { background:var(--bg); color:var(--ink); font-weight:600; }
+  #whoami { margin-left:auto; color:var(--mute); font-size:13px; }
+  main { max-width:1180px; margin:0 auto; padding:16px; }
+
+[hidden]{display:none!important}
+form,section{padding:16px;background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:16px}
+form,div,article{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+h2{font-size:16px;margin:0 0 12px}input,select,textarea,button{padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit;color:var(--ink);background:var(--card);max-width:100%}
+input,span{flex:1;min-width:0;overflow-wrap:anywhere}button{background:var(--brand);color:var(--card);cursor:pointer}
+button:disabled{opacity:.5}button:hover{filter:brightness(.9)}small{color:var(--mute)}strong{font-size:28px}
+article{width:100%;border-top:1px solid var(--line);padding:10px 0}#counts section{flex:1;min-width:130px}
+pre,output,summary{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}img{max-width:100%}
+#send textarea{width:100%;margin:14px 0}details{padding:12px;border-bottom:1px solid var(--line);width:100%}
+summary{cursor:pointer;font-weight:600}p{color:var(--warn)}#login{margin:12px 16px;max-width:480px}
+#login.active{margin-left:auto;width:auto;padding:0;border:none}header p{margin:0}#alerts{max-height:210px;overflow:auto}
 </style>
-<b>GET.WA</b><h1>Operations</h1>
-<form><input type=password placeholder="Admin key" aria-label="Admin key" autocomplete=off required><button>Connect</button></form>
+<header><h1>get.<span>wa</span></h1>
+<form id=login><input type=password placeholder="Admin key" aria-label="Admin key" autocomplete=off required><button>Connect</button></form>
 <p role=status></p>
-<main hidden><nav><button data-tab="queue">Overview</button><button data-tab="inbox">Inbox</button><button data-tab="access">Apps &amp; users</button><button data-tab="release">Changelog &amp; updates</button><button data-tab="builds">App builds</button><button onclick="location.reload()">Sign out</button></nav>
+</header><main hidden><nav><button data-tab="queue" class=on>Overview</button><button data-tab="phones">Phones</button><button data-tab="messages">Messages</button><button data-tab="send">Send</button><button data-tab="inbox">Inbox</button><button data-tab="access">Apps &amp; users</button><button data-tab="release">Changelog &amp; updates</button><button data-tab="builds">App builds</button><button onclick="location.reload()">Sign out</button></nav>
+<section id=send hidden><h2>Send a support message</h2>
+<div><input id=destination type=tel placeholder="Recipient e.g. +60123456789"><select id=route><option value=phone>Android phone</option><option value=cloud>Cloud API</option></select></div>
+<textarea id=body rows=5 maxlength=1000 placeholder="Message"></textarea>
+<button id=submitMessage>Queue message</button> <small>Uses the default app. Cloud messages may incur charges.</small></section>
 <section id=inbox hidden><h2>Incoming messages</h2><div id=received></div></section>
 <section id=access hidden><h2>Access</h2>
 <div><select id=role><option>phone</option><option>app</option><option>operator</option><option>viewer</option></select>
@@ -30,11 +54,13 @@ article{border-top:1px solid #e5edf2;border-radius:0;padding:12px 0}small{color:
 <button data-file="/admin/debug">Download debug</button> <button data-file="/app">Download signed</button>
 <p>Signed builds are offered to paired release phones. Android asks before installing.</p></section>
 <article id=queue style="display:block;background:transparent">
-<div id=counts></div><section><h2>Phones</h2><small>Pausing blocks claims. Operators can still report existing drafts.</small><aside id=devices></aside></section>
-<section><h2>Message history</h2><input id=search placeholder="Reference, ID, app or state"><button id=prev>Previous</button><button id=more>Next</button><small>100 per page · Confirmation is operator reported.</small><footer></footer></section></article></main>
+<div id=counts></div><section><h2>Last 24 hours by application and channel</h2><aside id=stats></aside></section>
+<section><h2>Connection activity</h2><aside id=alerts></aside></section></article>
+<section hidden id=phones><h2>Phones</h2><small>Pausing blocks claims. Operators can still report existing drafts.</small><aside id=devices></aside></section>
+<section hidden id=messages><h2>Message history</h2><input id=search placeholder="Reference, ID, app or state"><button id=prev>Previous</button><button id=more>Next</button><small>100 per page · Confirmation is operator reported.</small><footer></footer></section></main>
 <script>
 const q=s=>document.querySelector(s)
-let key=''
+let key='',requestId=''
 function add(parent,tag,text){
  const node=document.createElement(tag);node.textContent=text;parent.append(node);return node
 }
@@ -52,6 +78,20 @@ async function refresh(path){
  if(path)await request(path,'POST')
  const data=await request('overview?q='+encodeURIComponent(q('#search').value)+'&offset='+offset)
  for(const s of ['#counts','#devices','footer'])q(s).replaceChildren()
+ for(const b of document.querySelectorAll('[data-tab]')){
+ const ownerOnly=['access','builds','release'].includes(b.dataset.tab)
+ b.hidden=(ownerOnly&&data.actor!=='owner')||(data.viewer&&['send','inbox'].includes(b.dataset.tab))
+ }
+ for(const id of ['stats','alerts'])q('#'+id).replaceChildren()
+ for(const r of data.stats){
+ const row=add(q('#stats'),'article','')
+ add(row,'span',r.client+' · '+r.route+' · '+r.state.replaceAll('_',' '))
+ add(row,'small',r.route==='cloud'?r.attempts+' attempts':'')
+ add(row,'b',r.total)
+ }
+ if(!data.stats.length)add(q('#stats'),'small','No new messages')
+ for(const r of data.alerts)add(q('#alerts'),'article',new Date(1000*r.ts).toLocaleString()+' · '+r.job+' · '+(r.state==='device_stale'?'Heartbeat overdue':'Connected'))
+ if(!data.alerts.length)add(q('#alerts'),'small','No connection changes')
  for(const state of ['queued','claimed','operator_confirmed','expired']){
  const box=add(q('#counts'),'section','')
  add(box,'strong',data.counts[state]||0);add(box,'br','');add(box,'small',state.replace('_',' '))
@@ -60,18 +100,22 @@ async function refresh(path){
  const row=add(q('#devices'),'article','')
  add(row,'span',(p.label||'Phone '+(i+1))+' · '+p.id+(p.last?' · '+p.battery+'% '+p.network+(data.now-p.last<1800?' · recent':' · stale'):''))
  add(row,'small',p.paused?'Paused':'Enabled')
+ if(p.notifications!=null)add(row,'small',p.notifications+' active WhatsApp Business notifications')
  if(p.label&&data.actor==='owner')revoke(row,'phone',p.id)
- action(row,p.paused?'Resume':'Pause','phones/'+p.id+'/'+(p.paused?'resume':'pause'))
+ if(!data.viewer)action(row,p.paused?'Resume':'Pause','phones/'+p.id+'/'+(p.paused?'resume':'pause'))
  }
  for(const j of data.jobs){
  const row=add(q('footer'),'article','')
  add(row,'span',j.client+' · '+j.route+' · '+(j.ref||j.id));add(row,'small',j.state.replace('_',' '))
- if(j.state==='queued')action(row,'Cancel','jobs/'+j.id+'/cancel')
+ if(!data.viewer&&j.state==='queued')action(row,'Cancel','jobs/'+j.id+'/cancel')
  }
  if(!data.jobs.length)add(q('footer'),'article','No messages yet')
  q('main').hidden=false;q('input').hidden=true;q('input').required=false;q('input').value=''
- q('button').textContent='Refresh';panel().catch(failure)
- }catch(e){clearPair();key='';q('p').textContent=e.message;q('main').hidden=true;q('input').hidden=false;q('input').required=true}
+ q('#login').className='active';q('#login button').textContent='Refresh';panel().catch(failure)
+ }catch(e){
+ if(!q('main').hidden){location.reload();return}
+ clearPair();key='';q('p').textContent=e.message;q('input').value=''
+ }
 }
 q('form').onsubmit=e=>{e.preventDefault();key=q('input').value||key;refresh()}
 let tab='queue',offset=0
@@ -82,7 +126,7 @@ async function api(url,method='GET',data=null,blob=false){
  return blob?r.blob():r.json()
 }
 async function panel(){
- if(!key||tab==='queue')return
+ if(!key||['queue','phones','messages','send'].includes(tab))return
  if(tab==='release'||tab==='builds'){
  const r=await request('releases')
  const online=Date.now()/1000-Number(r.manager||0)<90
@@ -102,7 +146,18 @@ async function panel(){
  }else{
  const rows=await request('inbox')
  q('#received').replaceChildren()
- for(const m of rows)add(q('#received'),'article',m.from+' · '+(m.text?.body||m.type))
+ const threads=new Map()
+ for(const m of rows){
+ if(!threads.has(m.from)){
+ const detail=add(q('#received'),'details','')
+ add(detail,'summary','+'+m.from)
+ add(detail,'button','Reply').onclick=()=>{
+ q('[data-tab=send]').click();q('#destination').value='+'+m.from;q('#body').value='';requestId=''
+ }
+ threads.set(m.from,detail)
+ }
+ add(threads.get(m.from),'article',(m.timestamp?new Date(Number(m.timestamp)*1000).toLocaleString()+' · ':'')+(m.text?.body||m.type))
+ }
  if(!rows.length)add(q('#received'),'small','No incoming messages')
  }
 }
@@ -116,7 +171,8 @@ function clearPair(){q('output').textContent='';q('#qr').hidden=true;URL.revokeO
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
  clearPair()
  tab=b.dataset.tab
- for(const name of ['queue','release','builds','access','inbox'])q('#'+name).hidden=name!==tab
+ if(['queue','phones','messages'].includes(tab))refresh()
+ for(const item of document.querySelectorAll('[data-tab]')){item.classList.toggle('on',item===b);q('#'+item.dataset.tab).hidden=item!==b}
  q('p').textContent=''
  panel().catch(failure)
 })
@@ -151,4 +207,17 @@ q('#search').onchange=()=>{offset=0;refresh()}
 q('#prev').onclick=()=>{offset=Math.max(0,offset-100);refresh()}
 q('#more').onclick=()=>{offset+=100;refresh()}
 setInterval(()=>{if(['release','builds'].includes(tab))panel().catch(failure)},10000)
+for(const field of ['destination','body','route'])q('#'+field).oninput=()=>{requestId=''}
+q('#submitMessage').onclick=async()=>{
+ const to=q('#destination').value.trim(),body=q('#body').value.trim(),route=q('#route').value
+ if(!to||!body||!confirm('Queue via '+route+' to '+to+'?'))return
+ requestId=requestId||Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
+ const fields=document.querySelectorAll('#send input,#send textarea,#send button,#send select')
+ fields.forEach(e=>e.disabled=true)
+ try{
+ const r=await api('/admin/send','POST',{to,body,route,ref:requestId})
+ q('p').textContent=r.status+' · '+r.id
+ requestId='';q('#body').value=''
+ }catch(e){failure(e)}finally{fields.forEach(e=>e.disabled=false)}
+}
 </script></html>

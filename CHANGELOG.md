@@ -1,5 +1,10 @@
 # GET.WA changelog
 
+## 0.3.0 — 2026-12-18
+- Added console send and reply, grouped inbound messages, rolling 24-hour application statistics and heartbeat alerts.
+- Added a ten-second preference for idle devices before unassigned work falls back to another eligible phone.
+- Added optional Android notification counts and a host deployment script. CI remains self-hosted only.
+
 ## 0.2.0 — 2026-12-18
 - Added a separate host manager for SSH or GPG verified upgrades, opt-in automatic upgrades, health rollback and local Android builds.
 - Added Android pairing, heartbeat, draft handoff and installer prompts.

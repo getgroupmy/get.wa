@@ -671,3 +671,84 @@ def transcript(batch:Transcript,x_admin_key:str=Header()):
             added+=record(c,msg,None)
         log(c,'owner','archive entries '+str(added))
         return {'added':added}
+
+# The Mac connector has write-only inbox access. Never accept a normal phone or app key.
+def linked_config():
+    token=os.getenv('LINK_KEY','')
+    number=os.getenv('LINK_NUMBER','')
+    return bool(re.fullmatch('[a-f0-9]{64}',token) and re.fullmatch('[1-9][0-9]{7,14}',number)
+                and token not in keys and token!=os.getenv('MANAGER_KEY'))
+
+def linked_auth(key):
+    if not linked_config():
+        raise HTTPException(503,'Linked connector not configured')
+    auth(key,[os.environ['LINK_KEY']])
+
+@app.get('/admin/linked')
+def linked_status(x_admin_key:str=Header()):
+    root(x_admin_key)
+    with db() as c:
+        seen=int(setting(c,'link_seen','0'))
+        return dict(configured=linked_config(),mode=setting(c,'link_mode','off'),
+                    state=setting(c,'link_state','offline') if time.time()-seen<45 else 'offline',
+                    pending=int(setting(c,'link_pending','0')),seen=seen,
+                    received=int(setting(c,'link_received','0')),
+                    suffix=os.getenv('LINK_NUMBER','')[-4:])
+
+@app.post('/admin/linked/{mode}')
+def linked_mode(mode:Literal['on','off','logout'],x_admin_key:str=Header()):
+    root(x_admin_key)
+    if not linked_config():
+        raise HTTPException(503,'Configure LINK_KEY and LINK_NUMBER')
+    with db() as c:
+        if setting(c,'link_mode')=='logout' and mode!='logout':
+            raise HTTPException(409,'Waiting for the Mac to log out')
+        save(c,'link_mode',mode)
+        log(c,'owner','linked device '+mode)
+    return {'mode':mode}
+
+class LinkPulse(BaseModel):
+    state:Literal['idle','starting','scan','connected','reconnecting','wrong_account','logged_out','logout_failed','needs_pairing','sync_error']
+    pending:int=Field(ge=0)
+
+@app.post('/linked/poll')
+def linked_poll(p:LinkPulse,x_link_key:str=Header()):
+    linked_auth(x_link_key)
+    with db() as c:
+        mode=setting(c,'link_mode','off')
+        if p.state=='logged_out' and mode=='logout':
+            mode='off'
+            save(c,'link_mode',mode)
+            log(c,'connector','logout acknowledged')
+        save(c,'link_state',p.state)
+        save(c,'link_pending',str(p.pending))
+        save(c,'link_seen',str(int(time.time())))
+        return {'mode':mode,'number':os.environ['LINK_NUMBER']}
+
+class LinkedMessage(BaseModel):
+    account:str=Field(pattern='^[1-9][0-9]{7,14}$')
+    peer:str=Field(pattern=r'^[0-9]{5,30}@(c\.us|lid)$')
+    uid:str=Field(min_length=1,max_length=512)
+    timestamp:int=Field(gt=0,lt=100000000000)
+    kind:Literal['chat','image','video','document','audio','ptt','sticker']
+    body:str=Field(max_length=65536)
+
+@app.post('/linked/incoming')
+def linked_incoming(m:LinkedMessage,x_link_key:str=Header()):
+    linked_auth(x_link_key)
+    if m.account!=os.environ['LINK_NUMBER']:
+        raise HTTPException(403)
+    with db() as c:
+        if setting(c,'link_mode')!='on':
+            raise HTTPException(409,'Sync disabled')
+        mid='linked-'+mac(json.dumps([m.account,m.peer,m.uid]))
+        peer=m.peer.removesuffix('@c.us')
+        message=dict(id=mid,source='linked',direction='incoming',peer=peer,
+                     timestamp=m.timestamp,type='text' if m.kind=='chat' else m.kind,
+                     text={'body':m.body})
+        if peer.isdigit():
+            message['from']=peer
+        added=record(c,message,'received')
+        if added:
+            save(c,'link_received',str(int(time.time())))
+        return {'id':mid,'added':added}

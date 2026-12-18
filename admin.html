@@ -34,7 +34,12 @@ summary{cursor:pointer;font-weight:600}p{color:var(--warn)}#login{margin:12px 16
 <header><h1>get.<span>wa</span></h1>
 <form id=login><input type=password placeholder="Admin key" aria-label="Admin key" autocomplete=off required><button>Connect</button></form>
 <p role=status></p>
-</header><main hidden><nav><button data-tab="queue" class=on>Overview</button><button data-tab="phones">Phones</button><button data-tab="messages">Messages</button><button data-tab="send">Send</button><button data-tab="inbox">Inbox</button><button data-tab="access">Apps &amp; users</button><button data-tab="release">Changelog &amp; updates</button><button data-tab="builds">App builds</button><button onclick="location.reload()">Sign out</button></nav>
+</header><main hidden><nav><button data-tab="queue" class=on>Overview</button><button data-tab="linked" hidden>Linked device</button><button data-tab="phones">Phones</button><button data-tab="messages">Messages</button><button data-tab="send">Send</button><button data-tab="inbox">Inbox</button><button data-tab="access">Apps &amp; users</button><button data-tab="release">Changelog &amp; updates</button><button data-tab="builds">App builds</button><button onclick="location.reload()">Sign out</button></nav>
+<section id=linked hidden><h2>WhatsApp Business · Linked device</h2>
+<pre id=linkInfo></pre><button data-link="on">Enable sync</button>
+<button data-link="off">Pause sync</button> <button data-link="logout">Log out</button>
+<p>Only link a business account you manage. Incoming direct messages are shared with inbox operators and the configured inbox application. Scan the QR only in Chrome on your Mac. This unofficial connector may stop working or lead to account restrictions.</p>
+<small>Pause stops ingestion and retains the session. For immediate revocation use Linked devices in WhatsApp Business on the phone. Logout does not delete imported messages.</small></section>
 <section id=send hidden><h2>Send a support message</h2>
 <div><input id=destination type=tel placeholder="Recipient e.g. +60123456789"><select id=route><option value=phone>Android phone</option><option value=cloud>Cloud API</option></select></div>
 <textarea id=body rows=5 maxlength=1000 placeholder="Message"></textarea>
@@ -87,7 +92,7 @@ async function refresh(path){
  for(const s of ['#counts','#devices','footer'])q(s).replaceChildren()
  q('#historyTools').hidden=data.actor!=='owner'
  for(const b of document.querySelectorAll('[data-tab]')){
- const ownerOnly=['access','builds','release'].includes(b.dataset.tab)
+ const ownerOnly=['access','builds','release','linked'].includes(b.dataset.tab)
  b.hidden=(ownerOnly&&data.actor!=='owner')||(data.viewer&&['send','inbox'].includes(b.dataset.tab))
  }
  for(const id of ['stats','alerts'])q('#'+id).replaceChildren()
@@ -135,6 +140,13 @@ async function api(url,method='GET',data=null,blob=false){
 }
 async function panel(){
  if(!key||['queue','phones','messages','send'].includes(tab))return
+ if(tab==='linked'){
+ const r=await request('linked')
+ const when=t=>t?new Date(1000*t).toLocaleString():'Never'
+ q('#linkInfo').textContent=[r.configured?'Business number ending in '+r.suffix:'Run linked/setup.py on your Mac first','Requested mode · '+r.mode,'Connector · '+r.state,'Last heartbeat · '+when(r.seen),'Waiting for acknowledgment · '+r.pending,'Last import · '+when(r.received)].join('\n')
+ for(const b of document.querySelectorAll('[data-link]'))b.disabled=!r.configured||r.mode==='logout'||b.dataset.link===r.mode
+ return
+ }
  if(tab==='release'||tab==='builds'){
  const r=await request('releases')
  const online=Date.now()/1000-Number(r.manager||0)<90
@@ -278,7 +290,11 @@ q('#issue').onclick=async()=>{
 q('#search').onchange=()=>{offset=0;refresh()}
 q('#prev').onclick=()=>{offset=Math.max(0,offset-100);refresh()}
 q('#more').onclick=()=>{offset+=100;refresh()}
-setInterval(()=>{if(['release','builds'].includes(tab))panel().catch(failure)},10000)
+document.querySelectorAll('[data-link]').forEach(b=>b.onclick=async()=>{
+ if(!confirm(b.textContent+' for the configured WhatsApp Business account?'))return
+ try{await request('linked/'+b.dataset.link,'POST');await panel()}catch(e){failure(e)}
+})
+setInterval(()=>{if(['release','builds','linked'].includes(tab))panel().catch(failure)},5000)
 for(const field of ['destination','body','route'])q('#'+field).oninput=()=>{requestId=''}
 q('#submitMessage').onclick=async()=>{
  const to=q('#destination').value.trim(),body=q('#body').value.trim(),route=q('#route').value

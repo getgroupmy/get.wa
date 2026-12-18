@@ -198,3 +198,34 @@ class Features(unittest.TestCase):
         for n in [1,0]:
             self.assertEqual(client.post('/admin/transcript',headers=owner,json=data).json()['added'],n)
         self.assertEqual(client.get('/admin/inbox',headers=operator).json()[0]['source'],'export')
+
+    def test_linked_device(self):
+        headers={'X-Link-Key':'f'*64}
+        msg=dict(account='60111111111',peer='60122222222@c.us',uid='abc',timestamp=1780000000,kind='chat',body='secret body')
+        def push(h=headers):
+            return client.post('/linked/incoming',headers=h,json=msg)
+        def mode(action,h=owner):
+            return client.post('/admin/linked/'+action,headers=h)
+        def poll(state):
+            return client.post('/linked/poll',headers=headers,json=dict(state=state,pending=0)).json()
+        self.assertEqual(push().status_code,503)
+        with patch.dict(os.environ,LINK_NUMBER=msg['account'],LINK_KEY='f'*64):
+            self.assertEqual(push().status_code,409)
+            self.assertEqual(mode('on',{'X-Admin-Key':issue('operator','desk')}).status_code,401)
+            self.assertEqual(mode('on').status_code,200)
+            self.assertEqual(poll('connected')['mode'],'on')
+            self.assertEqual(push({'X-Link-Key':'a'*64}).status_code,401)
+            self.assertEqual(push().json()['added'],1)
+            self.assertEqual(push().json()['added'],0)
+            self.assertEqual(client.get('/v1/inbox',headers=api).json()[0]['from'],'60122222222')
+            msg['peer']='12345678@g.us'
+            self.assertEqual(push().status_code,422)
+            msg['peer']='12345678@lid'
+            msg['account']='60122222222'
+            self.assertEqual(push().status_code,403)
+            msg['account']='60111111111'
+            mode('off')
+            self.assertEqual(push().status_code,409)
+            mode('logout')
+            self.assertEqual(mode('on').status_code,409)
+            self.assertEqual(poll('logged_out')['mode'],'off')

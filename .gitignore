@@ -9,3 +9,6 @@ build/
 *.jks
 *.keystore
 local.properties
+
+node_modules/
+.wwebjs*/

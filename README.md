@@ -4,6 +4,10 @@ Standalone WhatsApp Business gateway. [Changelog](CHANGELOG.md) · [Host manager
 
 **Pilot status.** The phone route opens a draft on Android. A person taps Send and reports the outcome. The Android application cannot confirm delivery, read conversations or silently send messages. Use the optional Meta Cloud API for unattended sends, inbound webhooks, authentication templates and receipts. There is no dependency on GET.SMS or GET.RIDE.
 
+## Automatic linked-device inbox (optional)
+
+[Mac pairing and background setup](linked/README.md) · No Meta Cloud API credentials required. An owner enables the unofficial linked client and scans a local QR once. The connector imports incoming direct chats into the shared inbox while running. The linked session is separate from Android preview review, Meta Coexistence and outbound sending. Check account restrictions and pilot on a dedicated test number.
+
 ## Inbox synchronization
 
 All sources share the encrypted inbox and the configured INBOX_CLIENT. Owner and operator accounts can read messages. Use a dedicated business phone and only authorized conversations. A worker prunes inbox rows 30 days after ingestion, including historical imports. Backups may retain data longer. Avoid importing secrets. The server does not read the WhatsApp database.
@@ -21,7 +25,7 @@ After cloning, run `sh ops/deploy.sh` from a clean deployment checkout with Dock
 ## Console and phone behavior
 
 - Overview shows all-time totals, a 24-hour breakdown by application, transport and state, and recent heartbeat transitions. The worker checks once a minute. A gap of 30 minutes triggers device_stale and a new heartbeat triggers device_recent. These events also go to the default app hook with the device identifier. A delayed heartbeat alone cannot prove a phone is disconnected.
-- After pairing, Android 8.1+ users may opt into sharing the count of active WhatsApp Business message notifications. Android notification access is broad. Use dedicated phones only. Count sharing sends no names or message text. The separate Review action below requires manual approval. Counts can differ from unread messages. Disable sharing and revoke access in system settings to stop. For actual incoming conversations use the signed Meta webhook.
+- After pairing, Android 8.1+ users may opt into sharing the count of active WhatsApp Business message notifications. Android notification access is broad. Use dedicated phones only. Count sharing sends no names or message text. The separate Review action below requires manual approval. Counts can differ from unread messages. Disable sharing and revoke access in system settings to stop. For live incoming conversations use the linked connector or signed Meta webhook.
 - Inbox groups the last 100 inbound events by sender. Reply opens Send with that number. Check the route before confirming. The default phone route opens a draft. Console sends use the default application and its quota. The worker sends cloud replies only if configured.
 - The phone queue gives a connected, unpaused and less busy device with at least 15% battery a ten-second head start based on jobs created in the last hour. Other eligible phones may then claim the job. Targeted and already claimed jobs do not move. Use a new reference only after verifying chat history.
 

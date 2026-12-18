@@ -18,6 +18,14 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install -r requirements.txt
           .venv/bin/python -m unittest -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Linked connector tests
+        working-directory: linked
+        run: |
+          npm ci --ignore-scripts --omit=optional --no-fund
+          node --test test.cjs lifecycle.test.cjs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

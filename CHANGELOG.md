@@ -1,5 +1,10 @@
 # GET.WA changelog
 
+## 0.5.0 — 2026-12-18
+- Added optional linked-device inbox sync for one authorized WhatsApp Business number on macOS.
+- Added local QR enrollment, encrypted retry queue, limited reconnect recovery and owner controls for status, pause and logout.
+- Kept the existing Android and Cloud API routes independent. Linked sync is off by default.
+
 ## 0.4.0 — 2026-12-18
 - Added signed Coexistence history and outgoing app echo ingestion, an owner history request and inbox pagination.
 - Added operator-reviewed Android preview uploads and owner-reviewed WhatsApp text imports. Background count sharing remains separate.

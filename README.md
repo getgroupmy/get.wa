@@ -94,4 +94,6 @@ Install JDK 17, Gradle 8.9 and Android SDK 35 with accepted licenses, ANDROID_HO
 
 ## Validation
 
-Use python3 -m venv .venv, install requirements.txt in it, then run python -m unittest -v. Tests use temporary databases, mocked Meta calls and simulated host operations. Verify real Android pairing, both WhatsApp packages, interrupted handoff, reboot, signed upgrade, webhook challenge, test-number delivery, backup restore and rollback in staging. A GitHub self-hosted verification runner needs the same Python and Android prerequisites. Do not give a CI runner production keys.
+Use python3 -m venv .venv, install requirements.txt in it, then run python -m unittest -v. For the linked connector, run npm ci --ignore-scripts --omit=optional --no-fund and node --test test.cjs lifecycle.test.cjs in linked/ with Node 22.14 or later. Tests use temporary databases, mocked Meta calls and simulated host operations. Verify real Android pairing, both WhatsApp packages, interrupted handoff, reboot, signed upgrade, webhook challenge, test-number delivery, backup restore and rollback in staging.
+
+[GitHub Actions verification](.github/workflows/verify.yml) runs on GitHub-hosted Ubuntu runners for pushes to main and manual dispatch. It runs the server tests, the linked connector tests and an Android debug build with JDK 17, Gradle 8.9 and the runner's preinstalled Android SDK 35, then keeps the debug APK as a workflow artifact for three days. It uses no repository secrets. Never add production keys, signing credentials or .env values to CI.

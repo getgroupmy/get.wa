@@ -6,7 +6,7 @@ android {
         applicationId 'my.get.wa'
         minSdk 26
         targetSdk 35
-        versionCode (findProperty('buildCode') ?: '1').toInteger()
+        versionCode = (findProperty('buildCode') ?: '1').toInteger()
         versionName file('../VERSION').text.trim()
     }
     signingConfigs {

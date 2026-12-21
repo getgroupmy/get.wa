@@ -83,12 +83,27 @@ summary{cursor:pointer;font-weight:600}p{color:var(--warn)}#login{margin:12px 16
 <script>
 const q=s=>document.querySelector(s)
 let key='',requestId=''
+// Password sessions expire on the server after 12 hours, so keep only those across reloads.
+// The admin key never expires and is never stored in the browser.
+const SESSION='getwa-session'
+function forget(){try{localStorage.removeItem(SESSION)}catch{}}
 function add(parent,tag,text){
  const node=document.createElement(tag);node.textContent=text;parent.append(node);return node
 }
+async function failed(r,fallback){
+ let detail=''
+ try{detail=(await r.json()).detail}catch{}
+ const e=Error(detail||fallback);e.status=r.status
+ if(r.status===401&&!q('main').hidden){
+ // Owner-only routes also answer 401, so sign out only if the session itself has ended.
+ const check=await fetch('/admin/overview',{headers:{'X-Admin-Key':key}}).catch(()=>null)
+ if(check&&check.status===401){forget();location.reload()}
+ }
+ return e
+}
 async function request(path,method='GET'){
  const r=await fetch('/admin/'+path,{method,headers:{'X-Admin-Key':key}})
- if(!r.ok)throw Error((await r.json()).detail||'Request failed '+r.status)
+ if(!r.ok)throw await failed(r,'Request failed '+r.status)
  return r.json()
 }
 function action(row,label,path){
@@ -138,7 +153,8 @@ async function refresh(path){
  q('#pass').value='';q('#adminKey').value=''
  q('#login').className='active';q('#login button').textContent='Refresh';panel().catch(failure)
  }catch(e){
- if(!q('main').hidden){location.reload();return}
+ if(!q('main').hidden){q('p').textContent=e instanceof TypeError?'Connection problem. You are still signed in. Try again shortly.':e.message;return}
+ forget()
  clearPair();key='';q('p').textContent=e.message;q('#pass').value='';q('#adminKey').value=''
  }
 }
@@ -161,6 +177,7 @@ q('#login').onsubmit=async e=>{
  const data=await r.json()
  if(!r.ok)throw Error(r.status===422?'Wrong username or password':data.detail||'Sign-in failed')
  key=data.key
+ try{localStorage.setItem(SESSION,key)}catch{}
  }
  if(!key)throw Error('Enter a key')
  refresh()
@@ -168,13 +185,13 @@ q('#login').onsubmit=async e=>{
 }
 q('#signOut').onclick=async()=>{
  try{if(key)await fetch('/admin/logout',{method:'POST',headers:{'X-Admin-Key':key}})}catch{}
- location.reload()
+ forget();location.reload()
 }
 let tab='queue',offset=0
 function failure(e){q('p').textContent=e.message}
 async function api(url,method='GET',data=null,blob=false){
  const r=await fetch(url,{method,headers:{'X-Admin-Key':key,'Content-Type':'application/json'},body:data?JSON.stringify(data):null})
- if(!r.ok)throw Error((await r.json()).detail||'Unavailable')
+ if(!r.ok)throw await failed(r,'Unavailable')
  return blob?r.blob():r.json()
 }
 async function panel(){
@@ -345,6 +362,7 @@ q('#saveLogin').onclick=async()=>{
  q('p').textContent='Saved sign-in for '+username;await panel()
  }catch(e){failure(e)}
 }
+try{const saved=localStorage.getItem(SESSION);if(saved){key=saved;refresh()}}catch{}
 q('#search').onchange=()=>{offset=0;refresh()}
 q('#prev').onclick=()=>{offset=Math.max(0,offset-100);refresh()}
 q('#more').onclick=()=>{offset+=100;refresh()}

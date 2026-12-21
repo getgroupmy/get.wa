@@ -82,14 +82,30 @@ def deploy(tag):
         return 'Rolled back to '+previous
     return 'Updated to '+tag
 
+def keychain_password():
+    """Read the signing password from the macOS login Keychain, if it is there."""
+    if sys.platform!='darwin':
+        return ''
+    try:
+        return run('security','find-generic-password','-s','get-wa-android-signing','-w',timeout=20,stderr=subprocess.DEVNULL)
+    except (OSError,subprocess.SubprocessError):
+        return ''
+
 def build(signed):
     clean()
-    if signed and not all(os.environ.get('WA_SIGN_'+suffix) for suffix in ('FILE','STORE','ALIAS','PASSWORD')):
-        raise RuntimeError('Signing configuration incomplete')
+    sign={k:os.environ.get('WA_SIGN_'+k,'') for k in ('FILE','STORE','ALIAS','PASSWORD')}
+    if signed:
+        # Looked up here as well as in start.sh, because a self-update restarts manager.py directly.
+        sign['PASSWORD']=sign['PASSWORD'] or keychain_password()
+        sign['STORE']=sign['STORE'] or sign['PASSWORD']
+        if not all(sign.values()):
+            raise RuntimeError('Signing configuration incomplete')
     variant='release' if signed else 'debug'
     commit=run('git','rev-parse','HEAD')
     code=str(int(time.time()))
-    env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','JAVA_HOME','ANDROID_HOME','ANDROID_SDK_ROOT','LANG','TMPDIR') or (signed and k.startswith('WA_SIGN_'))}
+    env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','JAVA_HOME','ANDROID_HOME','ANDROID_SDK_ROOT','LANG','TMPDIR')}
+    if signed:
+        env.update({'WA_SIGN_'+k:v for k,v in sign.items()})
     run('gradle','--no-daemon','-p','android','clean','assemble'+variant.title(),'-PbuildCode='+code,env=env)
     source=Path('android/build/outputs/apk')/variant/('android-'+variant+'.apk')
     if not source.is_file():

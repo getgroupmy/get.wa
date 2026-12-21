@@ -1,8 +1,9 @@
 # GET.WA changelog
 
-## Unreleased
+## 0.6.3 — 2026-12-21
 - Show the reason for a failed build or update in the console, such as a missing signing setting or a missing gradle command, instead of only the error type.
-- ops/start.sh can read the Android signing password from the macOS login Keychain item get-wa-android-signing.
+- Read the Android signing password from the macOS login Keychain item get-wa-android-signing when WA_SIGN_PASSWORD is not set, both in ops/start.sh and in the host manager after a self-update. WA_SIGN_STORE defaults to the same password.
+- No schema or linked connector changes. Updating from 0.6.2 needs no migration.
 
 ## 0.6.2 — 2026-12-21
 - Check now reports whether a newer verified release is available instead of leaving the previous result on screen.

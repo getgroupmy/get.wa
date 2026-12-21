@@ -158,6 +158,25 @@ class Features(unittest.TestCase):
             out=subprocess.run(['sh',str(root/'ops/start.sh')],env=env,capture_output=True,text=True,check=True).stdout
             self.assertEqual(out.strip(),'None None')
 
+    def test_signing_password_from_keychain(self):
+        calls={}
+        def run(*cmd,**kw):
+            if cmd[0]=='security':
+                return 'keychain-pass'
+            if cmd[0]=='gradle':
+                calls['env']=kw['env']
+            return 'abc'
+        with patch.object(manager,'run',side_effect=run),patch.object(manager,'clean'),patch.object(manager.sys,'platform','darwin'),\
+             patch.dict(os.environ,{'WA_SIGN_FILE':'/keys/release.jks','WA_SIGN_ALIAS':'getwa'}):
+            os.environ.pop('WA_SIGN_PASSWORD',None);os.environ.pop('WA_SIGN_STORE',None)
+            with self.assertRaisesRegex(RuntimeError,'No signed APK produced'):
+                manager.build(True)
+        self.assertEqual((calls['env']['WA_SIGN_PASSWORD'],calls['env']['WA_SIGN_STORE']),('keychain-pass','keychain-pass'))
+        with patch.object(manager,'run',side_effect=OSError),patch.object(manager.sys,'platform','darwin'):
+            self.assertEqual(manager.keychain_password(),'')
+        with patch.object(manager.sys,'platform','linux'):
+            self.assertEqual(manager.keychain_password(),'')
+
     def test_migration(self):
         with sqlite3.connect(os.environ['DB']) as c:
             c.execute('CREATE TABLE jobs(id TEXT PRIMARY KEY,ref TEXT UNIQUE,payload BLOB,state TEXT,owner TEXT,deadline INTEGER)')

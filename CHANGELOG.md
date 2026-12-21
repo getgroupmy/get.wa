@@ -1,9 +1,10 @@
 # GET.WA changelog
 
-## Unreleased
-- Kept password sign-ins across page reloads and new tabs until the session ends or the user signs out.
-- Extended console password sessions from 12 hours to 7 days. The admin key is still never stored in the browser.
+## 0.6.1 — 2026-12-21
+- Kept console password sign-ins across page reloads, new tabs and browser restarts until the session ends or the user signs out. The admin key is never stored in the browser.
+- Extended console password sessions from 12 hours to 7 days. Sessions created before updating keep their 12-hour expiry.
 - Stopped signing the console out after a temporary connection or server error. Only an ended session returns to the sign-in screen.
+- No schema or linked connector changes. Updating from 0.6.0 needs no migration.
 
 ## 0.6.0 — 2026-12-21
 - Added username and password sign-in for the console. Owners add owner, operator and viewer sign-ins under Apps & users. Passwords are stored as salted scrypt hashes, sessions last 12 hours and five wrong passwords lock a username for 15 minutes.

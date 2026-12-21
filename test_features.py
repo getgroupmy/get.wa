@@ -240,7 +240,9 @@ class Features(unittest.TestCase):
         self.assertEqual(save('kabeer','owner').status_code,200)
         self.assertEqual(sign_in('kabeer','wrong').status_code,401)
         self.assertEqual(sign_in('nobody').status_code,401)
-        admin={'X-Admin-Key':sign_in('kabeer').json()['key']}
+        session=sign_in('kabeer').json()
+        self.assertEqual(session['expires_in'],7*24*3600)
+        admin={'X-Admin-Key':session['key']}
         # An owner sign-in can do owner work and is recorded by name.
         self.assertEqual(client.get('/admin/overview',headers=admin).json()['role'],'owner')
         self.assertEqual(save('desk','operator',headers=admin).status_code,200)

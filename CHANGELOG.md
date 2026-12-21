@@ -1,7 +1,8 @@
 # GET.WA changelog
 
 ## Unreleased
-- Kept password sign-ins across page reloads and new tabs until the 12-hour session ends or the user signs out. The admin key is still never stored in the browser.
+- Kept password sign-ins across page reloads and new tabs until the session ends or the user signs out.
+- Extended console password sessions from 12 hours to 7 days. The admin key is still never stored in the browser.
 - Stopped signing the console out after a temporary connection or server error. Only an ended session returns to the sign-in screen.
 
 ## 0.6.0 — 2026-12-21

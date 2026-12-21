@@ -775,7 +775,7 @@ def linked_incoming(m:LinkedMessage,x_link_key:str=Header()):
 
 # Console sign-in with a username and password. A successful sign-in returns a session token
 # that the console sends as X-Admin-Key, so every route keeps its existing role checks.
-SESSION_SECONDS=12*3600
+SESSION_SECONDS=7*24*3600
 MAX_FAILURES=5
 LOCK_SECONDS=900
 

@@ -1,5 +1,5 @@
 from test_gateway import client,api,phones,gateway
-import hashlib,hmac,json,os,unittest,sqlite3,tempfile
+import hashlib,hmac,json,os,unittest,sqlite3,tempfile,time
 from pathlib import Path
 from unittest.mock import patch,Mock
 import worker
@@ -176,6 +176,23 @@ class Features(unittest.TestCase):
             self.assertEqual(manager.keychain_password(),'')
         with patch.object(manager.sys,'platform','linux'):
             self.assertEqual(manager.keychain_password(),'')
+
+    def test_app_download_with_password_session(self):
+        client.post('/admin/logins',headers=owner,json=dict(username='apkowner',role='owner',password='correct horse battery'))
+        session={'X-Admin-Key':client.post('/admin/login',json=dict(username='apkowner',password='correct horse battery')).json()['key']}
+        with tempfile.TemporaryDirectory() as d:
+            apk=Path(d)/'get-wa.apk'
+            apk.write_bytes(b'PK-test-apk')
+            real=Path
+            def at(value,*rest):
+                return real(apk) if str(value)=='/apk/get-wa.apk' else real(value,*rest)
+            client.post('/manager/poll',headers={'X-Manager-Key':'m'*32},json=dict(apk='1797876480'))
+            with patch('gateway.Path',side_effect=at),patch('gateway.FileResponse',side_effect=lambda path,**kw:gateway.Response(real(apk).read_bytes())):
+                started=time.time()
+                r=client.get('/app',headers=session)
+                self.assertEqual((r.status_code,r.content),(200,b'PK-test-apk'))
+                self.assertLess(time.time()-started,5)
+                self.assertEqual(client.get('/app',headers={'X-Admin-Key':'x'*32}).status_code,401)
 
     def test_migration(self):
         with sqlite3.connect(os.environ['DB']) as c:

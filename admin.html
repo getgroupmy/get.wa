@@ -191,7 +191,7 @@ let tab='queue',offset=0
 function failure(e){q('p').textContent=e.message}
 async function api(url,method='GET',data=null,blob=false){
  const r=await fetch(url,{method,headers:{'X-Admin-Key':key,'Content-Type':'application/json'},body:data?JSON.stringify(data):null})
- if(!r.ok)throw await failed(r,'Unavailable')
+ if(!r.ok)throw await failed(r,'Unavailable (HTTP '+r.status+')')
  return blob?r.blob():r.json()
 }
 async function panel(){

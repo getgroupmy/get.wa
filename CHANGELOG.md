@@ -1,5 +1,10 @@
 # GET.WA changelog
 
+## 0.6.4 — 2026-12-21
+- Fixed Download signed and Download debug failing with Unavailable for owners signed in with a username and password. The download checked the sign-in inside an open database transaction, which locked and returned HTTP 500 after 10 seconds. Phones and the admin key were not affected.
+- Console errors without a message now include the HTTP status.
+- No schema or linked connector changes. Updating from 0.6.3 needs no migration.
+
 ## 0.6.3 — 2026-12-21
 - Show the reason for a failed build or update in the console, such as a missing signing setting or a missing gradle command, instead of only the error type.
 - Read the Android signing password from the macOS login Keychain item get-wa-android-signing when WA_SIGN_PASSWORD is not set, both in ops/start.sh and in the host manager after a self-update. WA_SIGN_STORE defaults to the same password.

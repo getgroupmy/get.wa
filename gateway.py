@@ -433,10 +433,11 @@ def poll(state:dict[str,str],x_manager_key:str=Header()):
 
 @app.get('/app')
 def apk(x_device_key:str=Header(''),x_admin_key:str=Header('')):
+    # root() may open its own connection to check a password session, so call it before db().
+    if x_admin_key:
+        root(x_admin_key)
     with db() as c:
-        if x_admin_key:
-            root(x_admin_key)
-        else:
+        if not x_admin_key:
             device(x_device_key,c)
         if not setting(c,'apk') or not Path('/apk/get-wa.apk').is_file():
             raise HTTPException(404)

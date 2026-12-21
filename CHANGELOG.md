@@ -1,8 +1,10 @@
 # GET.WA changelog
 
-## Unreleased
-- Added username and password sign-in for the console. Owners add owner, operator and viewer sign-ins under Apps & users. ADMIN_KEY and staff keys keep working.
+## 0.6.0 — 2026-12-21
+- Added username and password sign-in for the console. Owners add owner, operator and viewer sign-ins under Apps & users. Passwords are stored as salted scrypt hashes, sessions last 12 hours and five wrong passwords lock a username for 15 minutes.
+- ADMIN_KEY and staff keys keep working. Sign in once with ADMIN_KEY after updating to add the first owner sign-in.
 - Recorded the signed-in owner's name in the audit log instead of a generic owner label.
+- Adds logins and sessions tables automatically on first access. No manual migration. Rolling back to 0.5.x leaves these tables unused.
 
 ## 0.5.1 — 2026-12-21
 - Fixed the Android versionCode assignment that stopped Gradle from configuring debug and signed builds, including owner build actions run by the host manager.

@@ -68,6 +68,9 @@ def db():
             con.execute("""CREATE TABLE IF NOT EXISTS presence(
                 id TEXT PRIMARY KEY, recent INTEGER, notifications INTEGER, updated INTEGER)""")
             con.execute("CREATE INDEX IF NOT EXISTS jobs_recent ON jobs(created,owner)")
+            con.execute("CREATE TABLE IF NOT EXISTS logins(name TEXT PRIMARY KEY,role TEXT,hash TEXT,failures INTEGER DEFAULT 0,locked INTEGER DEFAULT 0)")
+            con.execute("CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,name TEXT,expires INTEGER)")
+            con.execute("DELETE FROM sessions WHERE expires<=unixepoch()")
             con.execute("DELETE FROM pairing WHERE expires<=unixepoch()")
             con.execute("DELETE FROM codes WHERE expires<=unixepoch()")
             con.execute("UPDATE jobs SET state='uncertain',payload=NULL WHERE state='sending' AND due<unixepoch()-120")
@@ -228,20 +231,29 @@ def health():
 def console():
     return FileResponse('admin.html')
 
-def authorize(key,read=False):
+def identity(key):
+    """Resolve the ADMIN_KEY, a staff key or a password session to (name, role)."""
     if not admin:
         raise HTTPException(503,'Set ADMIN_KEY to enable the console')
-    if digest(key)==digest(admin):
-        return 'owner'
+    if secrets.compare_digest(digest(key),digest(admin)):
+        return 'owner','owner'
     with db() as c:
-        r=c.execute('SELECT name,role FROM staff WHERE hash=?',(digest(key),)).fetchone()
-        if r and (read or r['role']=='operator'):
-            return r['name']
-    raise HTTPException(403 if r else 401)
+        r=(c.execute('SELECT name,role FROM staff WHERE hash=?',(digest(key),)).fetchone() or
+           c.execute("""SELECT l.name,l.role FROM sessions s JOIN logins l ON l.name=s.name
+                        WHERE s.hash=? AND s.expires>unixepoch()""",(digest(key),)).fetchone())
+    if not r:
+        raise HTTPException(401)
+    return r['name'],r['role']
+
+def authorize(key,read=False):
+    name,role=identity(key)
+    if read or role in ('owner','operator'):
+        return name
+    raise HTTPException(403)
 
 @app.get('/admin/overview')
 def overview(x_admin_key: str = Header(),q:str="",offset:int=0):
-    actor=authorize(x_admin_key,True)
+    actor,role=identity(x_admin_key)
     with db() as c:
         monitor(c)
         stats=[dict(r) for r in c.execute('''SELECT client,route,state,count(*) AS total,sum(attempts) AS attempts
@@ -250,8 +262,7 @@ def overview(x_admin_key: str = Header(),q:str="",offset:int=0):
         counts = dict(c.execute('SELECT state,count(*) FROM jobs GROUP BY state'))
         rows=c.execute("""SELECT id,ref,state,deadline,client,route FROM jobs
           WHERE instr(coalesce(ref,'')||id||client||state,?) ORDER BY rowid DESC LIMIT 100 OFFSET ?""",(q,offset))
-        viewer=c.execute("SELECT 1 FROM staff WHERE name=? AND role='viewer'",(actor,)).fetchone() is not None
-        return dict(viewer=viewer,counts=counts,stats=stats,alerts=alerts, jobs=[dict(r) for r in rows],
+        return dict(viewer=role=='viewer',role=role,counts=counts,stats=stats,alerts=alerts, jobs=[dict(r) for r in rows],
                     phones=inventory(c),actor=actor,version=VERSION,now=int(time.time()))
 
 @app.post('/admin/phones/{identifier}/{action}')
@@ -285,7 +296,12 @@ def log(c,actor,action):
     c.execute("INSERT INTO audit VALUES(unixepoch(),?,?)",(actor,action))
 
 def root(key):
-    auth(key,[admin] if admin else [])
+    if not admin:
+        raise HTTPException(401)
+    name,role=identity(key)
+    if role!='owner':
+        raise HTTPException(401)
+    return name
 
 class Account(BaseModel):
     name:str=Field(pattern='^[A-Za-z0-9_-]{1,40}$')
@@ -294,7 +310,7 @@ class Account(BaseModel):
 
 @app.post('/admin/accounts')
 def add(a:Account,x_admin_key:str=Header()):
-    root(x_admin_key)
+    actor=root(x_admin_key)
     if a.name in ('default','owner'):
         raise HTTPException(409)
     key=secrets.token_hex(32)
@@ -303,13 +319,14 @@ def add(a:Account,x_admin_key:str=Header()):
             c.execute('INSERT INTO pairing VALUES(?,?,unixepoch()+300)',(digest(key),a.name))
         else:
             table='clients' if a.role=='app' else 'staff'
-            if c.execute(f'SELECT 1 FROM {table} WHERE name=?',(a.name,)).fetchone():
+            if c.execute(f'SELECT 1 FROM {table} WHERE name=?',(a.name,)).fetchone() or (
+                    table=='staff' and c.execute('SELECT 1 FROM logins WHERE name=?',(a.name,)).fetchone()):
                 raise HTTPException(409)
             if table=='clients':
                 c.execute('INSERT INTO clients VALUES(?,?,?,1)',(a.name,digest(key),a.quota))
             else:
                 c.execute('INSERT INTO staff VALUES(?,?,?)',(a.name,digest(key),a.role))
-        log(c,'owner','issue '+a.role+' '+a.name)
+        log(c,actor,'issue '+a.role+' '+a.name)
     return {'key':key}
 
 @app.get('/admin/accounts')
@@ -317,17 +334,20 @@ def accounts(x_admin_key:str=Header()):
     root(x_admin_key)
     with db() as c:
         return dict(accounts=[dict(r) for r in c.execute("""SELECT name,'app' role,quota FROM clients WHERE enabled=1
-        UNION ALL SELECT name,role,NULL FROM staff""")],audit=[dict(r) for r in c.execute('SELECT * FROM audit ORDER BY rowid DESC LIMIT 100')])
+        UNION ALL SELECT name,role,NULL FROM staff""")],
+                    logins=[dict(r) for r in c.execute('SELECT name,role,locked>unixepoch() AS locked FROM logins ORDER BY name')],audit=[dict(r) for r in c.execute('SELECT * FROM audit ORDER BY rowid DESC LIMIT 100')])
 
 @app.delete('/admin/accounts/{kind}/{name}')
-def revoke(kind:Literal['app','staff','phone'],name:str,x_admin_key:str=Header()):
-    root(x_admin_key)
+def revoke(kind:Literal['app','staff','phone','login'],name:str,x_admin_key:str=Header()):
+    actor=root(x_admin_key)
     with db() as c:
         sql={'app':'UPDATE clients SET enabled=0 WHERE name=?','staff':'DELETE FROM staff WHERE name=?',
-             'phone':'UPDATE devices SET removed=1 WHERE substr(id,1,12)=?'}[kind]
+             'phone':'UPDATE devices SET removed=1 WHERE substr(id,1,12)=?','login':'DELETE FROM logins WHERE name=?'}[kind]
         if not c.execute(sql,(name,)).rowcount:
             raise HTTPException(404)
-        log(c,'owner','revoke '+kind+' '+name)
+        if kind=='login':
+            c.execute('DELETE FROM sessions WHERE name=?',(name,))
+        log(c,actor,'revoke '+kind+' '+name)
     return {'ok':True}
 
 @app.post('/admin/qr')
@@ -384,7 +404,7 @@ def releases(x_admin_key:str=Header()):
 
 @app.post('/admin/releases/{action}')
 def manage(action:Literal['check','update','auto-on','auto-off','build','signed'],x_admin_key:str=Header()):
-    root(x_admin_key)
+    actor=root(x_admin_key)
     with db() as c:
         if action.startswith('auto-'):
             save(c,'auto',action[5:])
@@ -392,7 +412,7 @@ def manage(action:Literal['check','update','auto-on','auto-off','build','signed'
             raise HTTPException(409,'Action already pending')
         else:
             save(c,'pending',action)
-        log(c,'owner',action)
+        log(c,actor,action)
     return {'ok':True}
 
 def manager_auth(key):
@@ -604,14 +624,14 @@ def history_enabled():
 @app.post('/admin/history')
 def history_start(x_admin_key:str=Header()):
     import httpx
-    root(x_admin_key)
+    actor=root(x_admin_key)
     if not history_enabled():
         raise HTTPException(503,'Configure Meta Coexistence first')
     with db() as c:
         if setting(c,'history_request'):
             raise HTTPException(409,'Already requested. Check the status before trying again.')
         save(c,'history_request','pending')
-        log(c,'owner','request history')
+        log(c,actor,'request history')
     url='https://graph.facebook.com/{}/{}/smb_app_data'.format(os.environ['META_VERSION'],os.environ['META_PHONE_ID'])
     try:
         response=httpx.post(url,headers={'Authorization':'Bearer '+os.environ['META_TOKEN']},
@@ -660,7 +680,7 @@ class Transcript(BaseModel):
 
 @app.post('/admin/transcript')
 def transcript(batch:Transcript,x_admin_key:str=Header()):
-    root(x_admin_key)
+    actor=root(x_admin_key)
     if any(not text.strip() or len(text)>16000 for text in batch.lines):
         raise HTTPException(422,'Invalid transcript entry')
     with db() as c:
@@ -669,7 +689,7 @@ def transcript(batch:Transcript,x_admin_key:str=Header()):
             mid='export-'+mac(json.dumps([batch.chat,text]))
             msg=dict(id=mid,source='export',peer=batch.chat,type='text',text={'body':text},direction='archive')
             added+=record(c,msg,None)
-        log(c,'owner','archive entries '+str(added))
+        log(c,actor,'archive entries '+str(added))
         return {'added':added}
 
 # The Mac connector has write-only inbox access. Never accept a normal phone or app key.
@@ -697,14 +717,14 @@ def linked_status(x_admin_key:str=Header()):
 
 @app.post('/admin/linked/{mode}')
 def linked_mode(mode:Literal['on','off','logout'],x_admin_key:str=Header()):
-    root(x_admin_key)
+    actor=root(x_admin_key)
     if not linked_config():
         raise HTTPException(503,'Configure LINK_KEY and LINK_NUMBER')
     with db() as c:
         if setting(c,'link_mode')=='logout' and mode!='logout':
             raise HTTPException(409,'Waiting for the Mac to log out')
         save(c,'link_mode',mode)
-        log(c,'owner','linked device '+mode)
+        log(c,actor,'linked device '+mode)
     return {'mode':mode}
 
 class LinkPulse(BaseModel):
@@ -752,3 +772,89 @@ def linked_incoming(m:LinkedMessage,x_link_key:str=Header()):
         if added:
             save(c,'link_received',str(int(time.time())))
         return {'id':mid,'added':added}
+
+# Console sign-in with a username and password. A successful sign-in returns a session token
+# that the console sends as X-Admin-Key, so every route keeps its existing role checks.
+SESSION_SECONDS=12*3600
+MAX_FAILURES=5
+LOCK_SECONDS=900
+
+def password_hash(password,salt=None):
+    salt=salt or secrets.token_bytes(16)
+    value=hashlib.scrypt(password.encode(),salt=salt,n=2**14,r=8,p=1,dklen=32)
+    return 'scrypt$'+salt.hex()+'$'+value.hex()
+
+def password_matches(password,stored):
+    try:
+        _,salt,_=stored.split('$')
+        return secrets.compare_digest(password_hash(password,bytes.fromhex(salt)),stored)
+    except ValueError:
+        return False
+
+# Spend the same hashing time for unknown names so responses do not reveal which names exist.
+UNKNOWN=password_hash(secrets.token_hex(16))
+
+class Credentials(BaseModel):
+    username:str=Field(pattern='^[A-Za-z0-9_-]{1,40}$')
+    password:str=Field(min_length=1,max_length=256)
+
+@app.post('/admin/login')
+def sign_in(m:Credentials):
+    if not admin:
+        raise HTTPException(503,'Set ADMIN_KEY to enable the console')
+    token=None
+    with db() as c:
+        r=c.execute('SELECT * FROM logins WHERE name=?',(m.username,)).fetchone()
+        if r and r['locked']>time.time():
+            password_matches(m.password,UNKNOWN)
+            outcome='locked'
+        elif r and password_matches(m.password,r['hash']):
+            token=secrets.token_hex(32)
+            c.execute('UPDATE logins SET failures=0,locked=0 WHERE name=?',(m.username,))
+            c.execute('INSERT INTO sessions VALUES(?,?,unixepoch()+?)',(digest(token),m.username,SESSION_SECONDS))
+            log(c,m.username,'sign in')
+            outcome='ok'
+        else:
+            if r:
+                failures=r['failures']+1
+                locked=failures>=MAX_FAILURES
+                c.execute('UPDATE logins SET failures=?,locked=? WHERE name=?',
+                          (0 if locked else failures,int(time.time())+LOCK_SECONDS if locked else 0,m.username))
+                if locked:
+                    log(c,m.username,'sign-in locked after failed attempts')
+            else:
+                password_matches(m.password,UNKNOWN)
+            outcome='bad'
+    # Raise only after the block so the failure count is committed, not rolled back.
+    if outcome=='locked':
+        raise HTTPException(429,'Too many failed attempts. Try again in 15 minutes.')
+    if outcome=='bad':
+        raise HTTPException(401,'Wrong username or password')
+    return {'key':token,'expires_in':SESSION_SECONDS}
+
+@app.post('/admin/logout')
+def sign_out(x_admin_key:str=Header()):
+    with db() as c:
+        c.execute('DELETE FROM sessions WHERE hash=?',(digest(x_admin_key),))
+    return {'ok':True}
+
+class Login(BaseModel):
+    username:str=Field(pattern='^[A-Za-z0-9_-]{1,40}$')
+    password:str=Field(min_length=12,max_length=256)
+    role:Literal['owner','operator','viewer']
+
+@app.post('/admin/logins')
+def save_login(a:Login,x_admin_key:str=Header()):
+    actor=root(x_admin_key)
+    if a.username in ('default','owner','phone','connector'):
+        raise HTTPException(409,'Choose another username')
+    stored=password_hash(a.password)
+    with db() as c:
+        if c.execute('SELECT 1 FROM staff WHERE name=?',(a.username,)).fetchone():
+            raise HTTPException(409,'A staff key already uses this name')
+        c.execute("""INSERT INTO logins(name,role,hash) VALUES(?,?,?) ON CONFLICT(name)
+                     DO UPDATE SET role=excluded.role,hash=excluded.hash,failures=0,locked=0""",(a.username,a.role,stored))
+        # A new password or role signs that user out everywhere.
+        c.execute('DELETE FROM sessions WHERE name=?',(a.username,))
+        log(c,actor,'set sign-in '+a.role+' '+a.username)
+    return {'username':a.username,'role':a.role}

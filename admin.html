@@ -29,12 +29,15 @@ article{width:100%;border-top:1px solid var(--line);padding:10px 0}#counts secti
 pre,output,summary{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}img{max-width:100%}
 #send textarea{width:100%;margin:14px 0}details{padding:12px;border-bottom:1px solid var(--line);width:100%}
 summary{cursor:pointer;font-weight:600}p{color:var(--warn)}#login{margin:12px 16px;max-width:480px}
-#login.active{margin-left:auto;width:auto;padding:0;border:none}header p{margin:0}#alerts{max-height:210px;overflow:auto}
+#login.active{margin-left:auto;width:auto;padding:0;border:none}#useKey{background:none;color:var(--brand);border:0}header p{margin:0}#alerts{max-height:210px;overflow:auto}
 </style>
 <header><h1>get.<span>wa</span></h1>
-<form id=login><input type=password placeholder="Admin key" aria-label="Admin key" autocomplete=off required><button>Connect</button></form>
+<form id=login><input id=user placeholder="Username" aria-label="Username" autocomplete=username autocapitalize=off>
+<input id=pass type=password placeholder="Password" aria-label="Password" autocomplete=current-password>
+<input id=adminKey type=password placeholder="Admin or staff key" aria-label="Admin or staff key" autocomplete=off hidden>
+<button>Sign in</button><button type=button id=useKey>Use a key instead</button></form>
 <p role=status></p>
-</header><main hidden><nav><button data-tab="queue" class=on>Overview</button><button data-tab="linked" hidden>Linked device</button><button data-tab="phones">Phones</button><button data-tab="messages">Messages</button><button data-tab="send">Send</button><button data-tab="inbox">Inbox</button><button data-tab="access">Apps &amp; users</button><button data-tab="release">Changelog &amp; updates</button><button data-tab="builds">App builds</button><button onclick="location.reload()">Sign out</button></nav>
+</header><main hidden><nav><button data-tab="queue" class=on>Overview</button><button data-tab="linked" hidden>Linked device</button><button data-tab="phones">Phones</button><button data-tab="messages">Messages</button><button data-tab="send">Send</button><button data-tab="inbox">Inbox</button><button data-tab="access">Apps &amp; users</button><button data-tab="release">Changelog &amp; updates</button><button data-tab="builds">App builds</button><button id=signOut>Sign out</button></nav>
 <section id=linked hidden><h2>WhatsApp Business · Linked device</h2>
 <pre id=linkInfo></pre><button data-link="on">Enable sync</button>
 <button data-link="off">Pause sync</button> <button data-link="logout">Log out</button>
@@ -56,6 +59,13 @@ summary{cursor:pointer;font-weight:600}p{color:var(--warn)}#login{margin:12px 16
 <div><select id=role><option>phone</option><option>app</option><option>operator</option><option>viewer</option></select>
 <input id=nickname placeholder="Name"><input type=number id=quota value=1000 aria-label="App daily limit"><button id=issue>Issue key</button></div>
 <output></output><img hidden width=280 alt="Pairing code" id=qr>
+<h3>Console sign-in</h3>
+<div><input id=loginName placeholder="Username" autocomplete=off autocapitalize=off maxlength=40>
+<input id=loginPass type=password placeholder="Password, 12+ characters" autocomplete=new-password minlength=12 maxlength=256>
+<select id=loginRole><option value=operator>operator</option><option value=viewer>viewer</option><option value=owner>owner (admin)</option></select>
+<button id=saveLogin>Save sign-in</button></div>
+<small>Owners can do everything, including managing sign-ins. Operators read the inbox, send and pause phones. Viewers only see the overview. Saving an existing username sets a new password and signs that user out everywhere. Five wrong passwords lock a username for 15 minutes. The admin key in .env always works for recovery.</small>
+<aside id=logins></aside>
 <h3>Applications and users</h3><aside id=accounts></aside><h3>Audit</h3><pre id=audit></pre></section>
 <section id=release hidden><h2>Server updates</h2><pre id=versions></pre>
 <button data-op="check">Check now</button> <button data-op="update">Install latest verified release</button>
@@ -90,10 +100,10 @@ async function refresh(path){
  if(path)await request(path,'POST')
  const data=await request('overview?q='+encodeURIComponent(q('#search').value)+'&offset='+offset)
  for(const s of ['#counts','#devices','footer'])q(s).replaceChildren()
- q('#historyTools').hidden=data.actor!=='owner'
+ q('#historyTools').hidden=data.role!=='owner'
  for(const b of document.querySelectorAll('[data-tab]')){
  const ownerOnly=['access','builds','release','linked'].includes(b.dataset.tab)
- b.hidden=(ownerOnly&&data.actor!=='owner')||(data.viewer&&['send','inbox'].includes(b.dataset.tab))
+ b.hidden=(ownerOnly&&data.role!=='owner')||(data.viewer&&['send','inbox'].includes(b.dataset.tab))
  }
  for(const id of ['stats','alerts'])q('#'+id).replaceChildren()
  for(const r of data.stats){
@@ -114,7 +124,7 @@ async function refresh(path){
  add(row,'span',(p.label||'Phone '+(i+1))+' · '+p.id+(p.last?' · '+p.battery+'% '+p.network+(data.now-p.last<1800?' · recent':' · stale'):''))
  add(row,'small',p.paused?'Paused':'Enabled')
  if(p.notifications!=null)add(row,'small',p.notifications+' active WhatsApp Business notifications')
- if(p.label&&data.actor==='owner')revoke(row,'phone',p.id)
+ if(p.label&&data.role==='owner')revoke(row,'phone',p.id)
  if(!data.viewer)action(row,p.paused?'Resume':'Pause','phones/'+p.id+'/'+(p.paused?'resume':'pause'))
  }
  for(const j of data.jobs){
@@ -123,14 +133,43 @@ async function refresh(path){
  if(!data.viewer&&j.state==='queued')action(row,'Cancel','jobs/'+j.id+'/cancel')
  }
  if(!data.jobs.length)add(q('footer'),'article','No messages yet')
- q('main').hidden=false;q('input').hidden=true;q('input').required=false;q('input').value=''
+ q('main').hidden=false
+ for(const f of ['#user','#pass','#adminKey','#useKey'])q(f).hidden=true
+ q('#pass').value='';q('#adminKey').value=''
  q('#login').className='active';q('#login button').textContent='Refresh';panel().catch(failure)
  }catch(e){
  if(!q('main').hidden){location.reload();return}
- clearPair();key='';q('p').textContent=e.message;q('input').value=''
+ clearPair();key='';q('p').textContent=e.message;q('#pass').value='';q('#adminKey').value=''
  }
 }
-q('form').onsubmit=e=>{e.preventDefault();key=q('input').value||key;refresh()}
+q('#useKey').onclick=()=>{
+ const keyMode=q('#adminKey').hidden
+ q('#adminKey').hidden=!keyMode;q('#user').hidden=q('#pass').hidden=keyMode
+ q('#useKey').textContent=keyMode?'Use username and password':'Use a key instead'
+}
+q('#login').onsubmit=async e=>{
+ e.preventDefault()
+ if(key){refresh();return}
+ try{
+ if(!q('#adminKey').hidden){
+ key=q('#adminKey').value
+ }else{
+ const username=q('#user').value.trim(),password=q('#pass').value
+ if(!username||!password)throw Error('Enter your username and password')
+ const r=await fetch('/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})})
+ q('#pass').value=''
+ const data=await r.json()
+ if(!r.ok)throw Error(r.status===422?'Wrong username or password':data.detail||'Sign-in failed')
+ key=data.key
+ }
+ if(!key)throw Error('Enter a key')
+ refresh()
+ }catch(err){q('p').textContent=err.message}
+}
+q('#signOut').onclick=async()=>{
+ try{if(key)await fetch('/admin/logout',{method:'POST',headers:{'X-Admin-Key':key}})}catch{}
+ location.reload()
+}
 let tab='queue',offset=0
 function failure(e){q('p').textContent=e.message}
 async function api(url,method='GET',data=null,blob=false){
@@ -162,6 +201,14 @@ async function panel(){
  add(row,'span',a.name+' · '+a.role+(a.quota?' · '+a.quota+'/day':''))
  revoke(row,a.role==='app'?'app':'staff',a.name)
  }
+ q('#logins').replaceChildren()
+ for(const l of r.logins){
+ const row=add(q('#logins'),'article','')
+ add(row,'span',l.name+' · '+(l.role==='owner'?'owner (admin)':l.role)+' · password sign-in')
+ if(l.locked)add(row,'small','Locked for now')
+ revoke(row,'login',l.name)
+ }
+ if(!r.logins.length)add(q('#logins'),'small','No password sign-ins yet')
  q('#audit').textContent=r.audit.map(a=>new Date(a.ts*1000).toLocaleString()+' '+a.actor+' · '+a.action).join('\n')
  }else{
  await loadInbox()
@@ -285,6 +332,17 @@ q('#issue').onclick=async()=>{
  q('output').textContent='Scan once within five minutes'
  }else q('output').textContent='Copy now · '+r.key
  expiry=setTimeout(clearPair,300000);await panel()
+ }catch(e){failure(e)}
+}
+q('#saveLogin').onclick=async()=>{
+ const username=q('#loginName').value.trim(),password=q('#loginPass').value,role=q('#loginRole').value
+ if(!/^[A-Za-z0-9_-]{1,40}$/.test(username)){failure(Error('Use 1–40 letters, numbers, - or _ for the username'));return}
+ if(password.length<12){failure(Error('Use a password of at least 12 characters'));return}
+ if(!confirm('Save '+role+' sign-in for '+username+'?'))return
+ try{
+ await api('/admin/logins','POST',{username,password,role})
+ q('#loginPass').value='';q('#loginName').value=''
+ q('p').textContent='Saved sign-in for '+username;await panel()
  }catch(e){failure(e)}
 }
 q('#search').onchange=()=>{offset=0;refresh()}

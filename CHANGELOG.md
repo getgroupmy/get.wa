@@ -1,5 +1,9 @@
 # GET.WA changelog
 
+## Unreleased
+- Added username and password sign-in for the console. Owners add owner, operator and viewer sign-ins under Apps & users. ADMIN_KEY and staff keys keep working.
+- Recorded the signed-in owner's name in the audit log instead of a generic owner label.
+
 ## 0.5.1 — 2026-12-21
 - Fixed the Android versionCode assignment that stopped Gradle from configuring debug and signed builds, including owner build actions run by the host manager.
 - Moved CI verification to GitHub-hosted Ubuntu runners with the preinstalled Android SDK, ran it on pull requests targeting main and enabled the Gradle dependency cache.

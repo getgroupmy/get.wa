@@ -424,7 +424,7 @@ def poll(state:dict[str,str],x_manager_key:str=Header()):
     manager_auth(x_manager_key)
     with db() as c:
         for k,v in state.items():
-            if k in ('latest','backup','checked','result','build','apk','commit','built_commit'):
+            if k in ('latest','backup','checked','next_check','result','build','apk','commit','built_commit'):
                 save(c,k,v)
         save(c,'manager',str(int(time.time())))
         action=setting(c,'pending','')

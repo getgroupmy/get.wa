@@ -1,5 +1,9 @@
 # GET.WA changelog
 
+## Unreleased
+- Show the reason for a failed build or update in the console, such as a missing signing setting or a missing gradle command, instead of only the error type.
+- ops/start.sh can read the Android signing password from the macOS login Keychain item get-wa-android-signing.
+
 ## 0.6.2 — 2026-12-21
 - Check now reports whether a newer verified release is available instead of leaving the previous result on screen.
 - Check now no longer postpones the six-hourly automatic check. With auto-update on, a release it finds installs on the next poll.

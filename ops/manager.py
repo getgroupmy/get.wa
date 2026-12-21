@@ -119,6 +119,20 @@ def decide(action,auto,running,tag):
         return 'report','Update available · '+tag+' · installing automatically'
     return 'report','Update available · '+tag+' · use Install latest verified release'
 
+def describe(e):
+    """A short, credential-free reason for the console. Details stay in the host log."""
+    if isinstance(e,(RuntimeError,ValueError)) and str(e):
+        return str(e)
+    if isinstance(e,KeyError):
+        return 'Missing setting '+str(e).strip("'")
+    if isinstance(e,FileNotFoundError) and e.filename:
+        return 'Command not found: '+Path(str(e.filename)).name
+    if isinstance(e,subprocess.CalledProcessError):
+        return Path(str(e.cmd[0])).name+' exited with code '+str(e.returncode)
+    if isinstance(e,subprocess.TimeoutExpired):
+        return Path(str(e.cmd[0])).name+' timed out'
+    return type(e).__name__
+
 def loop():
     APK.mkdir(exist_ok=True)
     state={}
@@ -163,8 +177,9 @@ def loop():
             if 'WA_RESULT' in os.environ:
                 state['result']=os.environ.pop('WA_RESULT')
         except Exception as e:
-            state['build' if action in ('build','signed') else 'result']='Failed · '+type(e).__name__+' (see host log)'
-            print('Operation failed:',type(e).__name__,flush=True)
+            reason=describe(e)
+            state['build' if action in ('build','signed') else 'result']='Failed · '+reason+' (see host log)'
+            print('Operation failed:',type(e).__name__,reason,flush=True)
         time.sleep(10)
 
 if __name__=='__main__':

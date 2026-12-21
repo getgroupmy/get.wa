@@ -1,5 +1,6 @@
 from test_gateway import client,api,phones,gateway
 import hashlib,hmac,json,os,unittest,sqlite3,tempfile
+from pathlib import Path
 from unittest.mock import patch,Mock
 import worker
 from ops import manager
@@ -117,6 +118,45 @@ class Features(unittest.TestCase):
         deploy.assert_called_once_with('v0.6.1')
         r=client.post('/manager/poll',headers={'X-Manager-Key':'m'*32},json=dict(next_check=sent[1]['next_check'])).json()
         self.assertEqual(client.get('/admin/releases',headers=owner).json()['next_check'],sent[1]['next_check'])
+
+    def test_failure_reasons(self):
+        import subprocess
+        self.assertEqual(manager.describe(RuntimeError('Signing configuration incomplete')),'Signing configuration incomplete')
+        self.assertEqual(manager.describe(KeyError('WA_SIGNER')),'Missing setting WA_SIGNER')
+        self.assertEqual(manager.describe(FileNotFoundError(2,'No such file','gradle')),'Command not found: gradle')
+        self.assertEqual(manager.describe(subprocess.CalledProcessError(1,['/opt/gradle/bin/gradle','assembleRelease'])),'gradle exited with code 1')
+        self.assertEqual(manager.describe(OSError()),'OSError')
+        class Stop(BaseException):
+            pass
+        with patch.object(manager,'poll',side_effect=[dict(action='signed',auto='off',version='0.6.2'),Stop()]) as poll,\
+             patch.object(manager,'run',return_value='abc'),patch.object(manager,'clean'),patch.object(manager.time,'sleep'),\
+             patch.object(manager,'APK'),patch.dict(os.environ,{'WA_DAILY_BACKUP':'0','WA_SIGN_FILE':''}):
+            with self.assertRaises(Stop):
+                manager.loop()
+        self.assertEqual(poll.call_args_list[1].args[0]['build'],'Failed · Signing configuration incomplete (see host log)')
+
+    def test_start_reads_keychain(self):
+        import subprocess,shutil
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'ops').mkdir()
+            shutil.copy('ops/start.sh',root/'ops/start.sh')
+            (root/'ops/manager.py').write_text("import os;print(os.environ.get('WA_SIGN_PASSWORD'),os.environ.get('WA_SIGN_STORE'))")
+            (root/'.env').write_text('MANAGER_KEY='+'m'*32+'\n')
+            bin=root/'bin'; bin.mkdir()
+            (bin/'security').write_text('#!/bin/sh\n[ "$3" = get-wa-android-signing ] && echo secret-pass\n')
+            (bin/'security').chmod(0o755)
+            env=dict(os.environ,PATH=str(bin)+':'+os.environ['PATH'])
+            env.pop('WA_SIGN_PASSWORD',None);env.pop('WA_SIGN_STORE',None)
+            out=subprocess.run(['sh',str(root/'ops/start.sh')],env=env,capture_output=True,text=True,check=True).stdout
+            self.assertEqual(out.strip(),'secret-pass secret-pass')
+            env['WA_SIGN_STORE']='store-pass'
+            out=subprocess.run(['sh',str(root/'ops/start.sh')],env=env,capture_output=True,text=True,check=True).stdout
+            self.assertEqual(out.strip(),'secret-pass store-pass')
+            (bin/'security').write_text('#!/bin/sh\nexit 44\n')
+            env.pop('WA_SIGN_STORE')
+            out=subprocess.run(['sh',str(root/'ops/start.sh')],env=env,capture_output=True,text=True,check=True).stdout
+            self.assertEqual(out.strip(),'None None')
 
     def test_migration(self):
         with sqlite3.connect(os.environ['DB']) as c:

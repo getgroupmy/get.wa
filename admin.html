@@ -83,7 +83,7 @@ summary{cursor:pointer;font-weight:600}p{color:var(--warn)}#login{margin:12px 16
 <script>
 const q=s=>document.querySelector(s)
 let key='',requestId=''
-// Password sessions expire on the server after 12 hours, so keep only those across reloads.
+// Password sessions expire on the server after 7 days, so keep only those across reloads.
 // The admin key never expires and is never stored in the browser.
 const SESSION='getwa-session'
 function forget(){try{localStorage.removeItem(SESSION)}catch{}}

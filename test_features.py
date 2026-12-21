@@ -89,6 +89,35 @@ class Features(unittest.TestCase):
             self.assertIn('Rolled back',manager.deploy('v99.1.1'))
             self.assertIn(unittest.mock.call('git','switch','--detach','old'),run.call_args_list)
 
+    def test_update_panel(self):
+        self.assertEqual(manager.decide('check','on','0.6.0','v0.6.1')[1],'Update available · v0.6.1 · installing automatically')
+        self.assertEqual(manager.decide('check','off','0.6.0','v0.6.1')[1],'Update available · v0.6.1 · use Install latest verified release')
+        self.assertEqual(manager.decide('check','on','0.6.1','v0.6.1'),('report','Already current'))
+        self.assertEqual(manager.decide('update','off','0.6.0','v0.6.1'),('install',None))
+        self.assertEqual(manager.decide('','on','0.6.0','v0.6.1'),('install',None))
+        self.assertEqual(manager.decide('','off','0.6.0','v0.6.1')[0],'report')
+        self.assertEqual(manager.decide('update','on','0.6.0',''),('report','Already current'))
+        # Scheduled check, then a manual check that keeps the schedule, then a manual check that finds a release.
+        configs=[dict(action='',auto='off',version='0.6.0'),dict(action='check',auto='off',version='0.6.0'),
+                 dict(action='check',auto='on',version='0.6.0'),dict(action='',auto='on',version='0.6.0'),
+                 dict(action='',auto='on',version='0.6.0')]
+        tags=iter(['v0.6.0','v0.6.0','v0.6.1','v0.6.1'])
+        class Stop(BaseException):
+            pass  # the manager loop catches Exception, so stop it with something it does not catch
+        with patch.object(manager,'poll',side_effect=configs+[Stop()]) as poll,patch.object(manager,'run',return_value='abc'),\
+             patch.object(manager,'latest',side_effect=lambda:next(tags)),patch.object(manager.time,'sleep'),\
+             patch.object(manager,'deploy',return_value='Updated to v0.6.1') as deploy,patch.object(manager,'APK'),\
+             patch.object(manager.os,'execv',side_effect=Stop),patch.dict(os.environ,WA_DAILY_BACKUP='0'):
+            with self.assertRaises(Stop):
+                manager.loop()
+        sent=[c.args[0] for c in poll.call_args_list]
+        self.assertEqual(sent[1]['result'],'Already current')
+        self.assertEqual(sent[2]['next_check'],sent[1]['next_check'])
+        self.assertEqual(sent[3]['result'],'Update available · v0.6.1 · installing automatically')
+        deploy.assert_called_once_with('v0.6.1')
+        r=client.post('/manager/poll',headers={'X-Manager-Key':'m'*32},json=dict(next_check=sent[1]['next_check'])).json()
+        self.assertEqual(client.get('/admin/releases',headers=owner).json()['next_check'],sent[1]['next_check'])
+
     def test_migration(self):
         with sqlite3.connect(os.environ['DB']) as c:
             c.execute('CREATE TABLE jobs(id TEXT PRIMARY KEY,ref TEXT UNIQUE,payload BLOB,state TEXT,owner TEXT,deadline INTEGER)')

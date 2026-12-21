@@ -108,6 +108,17 @@ def poll(state):
     with urllib.request.urlopen(req,timeout=8) as r:
         return json.load(r)
 
+def decide(action,auto,running,tag):
+    """After a tag check, return ('install', None) or ('report', message)."""
+    newer=bool(tag) and version(tag)>version(running)
+    if not newer:
+        return 'report','Already current'
+    if action=='update' or (not action and auto=='on'):
+        return 'install',None
+    if auto=='on':
+        return 'report','Update available · '+tag+' · installing automatically'
+    return 'report','Update available · '+tag+' · use Install latest verified release'
+
 def loop():
     APK.mkdir(exist_ok=True)
     state={}
@@ -132,18 +143,23 @@ def loop():
             if action in ('build','signed'):
                 state.update(build(action=='signed'))
             elif action or time.time()>=due:
-                due=time.time()+21600
+                # Only the scheduled check moves the schedule. A manual check or install keeps it.
+                if not action:
+                    due=time.time()+21600
                 tag=latest()
                 state.update(latest=tag or 'No stable tags',checked=datetime.now(timezone.utc).isoformat())
-                if action=='update' or (not action and config['auto']=='on'):
-                    if tag and version(tag)>version(config['version']):
-                        state['result']=deploy(tag)
-                        # Send status on the next iteration, then restart with updated code.
-                        if state['result'].startswith('Updated'):
-                            os.environ['WA_RESULT']=state['result']
-                            os.execv(sys.executable,[sys.executable,'ops/manager.py'])
-                    else:
-                        state['result']='Already current'
+                step,message=decide(action,config['auto'],config['version'],tag)
+                if step=='install':
+                    state['result']=deploy(tag)
+                    # Send status on the next iteration, then restart with updated code.
+                    if state['result'].startswith('Updated'):
+                        os.environ['WA_RESULT']=state['result']
+                        os.execv(sys.executable,[sys.executable,'ops/manager.py'])
+                else:
+                    state['result']=message
+                    if action and config['auto']=='on' and message.startswith('Update available'):
+                        due=0  # auto-update installs it on the next pass instead of hours later
+            state['next_check']=datetime.fromtimestamp(max(due,time.time()),timezone.utc).isoformat()
             if 'WA_RESULT' in os.environ:
                 state['result']=os.environ.pop('WA_RESULT')
         except Exception as e:

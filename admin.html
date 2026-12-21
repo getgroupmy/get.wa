@@ -207,7 +207,7 @@ async function panel(){
  const r=await request('releases')
  const online=Date.now()/1000-Number(r.manager||0)<90
  const worker='Host manager '+(online?'online':'offline or busy')+' · '+(r.pending?'Pending '+r.pending:'No queued action')
- q('#versions').textContent=[worker,'Running '+r.version,'Latest tag '+(r.latest||'unknown'),'Last check '+(r.checked||'never'),'Auto-update '+(r.auto||'off'),'Last scheduled backup '+(r.backup||'none'),r.result].join('\n')
+ q('#versions').textContent=[worker,'Running '+r.version,'Latest tag '+(r.latest||'unknown'),'Last check '+(r.checked||'never'),'Auto-update '+(r.auto||'off')+(r.auto==='on'&&r.next_check?' · next automatic check '+new Date(r.next_check).toLocaleString():''),'Last scheduled backup '+(r.backup||'none'),r.result].join('\n')
  q('#changes').textContent=r.changelog
  q('#buildState').textContent=[worker,'Checkout '+(r.commit||'unknown'),'Last build '+(r.build||'none'),'Published '+(r.apk||'none'),r.built_commit?(r.commit===r.built_commit?'Matches checkout':'Checkout changed since build'):'No release build'].join('\n')
  }else if(tab==='access'){

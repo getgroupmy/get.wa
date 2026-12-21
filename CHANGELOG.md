@@ -1,5 +1,10 @@
 # GET.WA changelog
 
+## Unreleased
+- Check now reports whether a newer verified release is available instead of leaving the previous result on screen.
+- Check now no longer postpones the six-hourly automatic check. With auto-update on, a release it finds installs on the next poll.
+- The update panel shows when the next automatic check runs.
+
 ## 0.6.1 — 2026-12-21
 - Kept console password sign-ins across page reloads, new tabs and browser restarts until the session ends or the user signs out. The admin key is never stored in the browser.
 - Extended console password sessions from 12 hours to 7 days. Sessions created before updating keep their 12-hour expiry.

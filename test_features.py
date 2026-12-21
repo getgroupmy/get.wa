@@ -229,3 +229,50 @@ class Features(unittest.TestCase):
             mode('logout')
             self.assertEqual(mode('on').status_code,409)
             self.assertEqual(poll('logged_out')['mode'],'off')
+
+    def test_password_sign_in(self):
+        def save(name,role,password='correct horse battery',headers=owner):
+            return client.post('/admin/logins',headers=headers,json=dict(username=name,role=role,password=password))
+        def sign_in(name,password='correct horse battery'):
+            return client.post('/admin/login',json=dict(username=name,password=password))
+        self.assertEqual(save('kabeer','owner',password='short').status_code,422)
+        self.assertEqual(save('owner','owner').status_code,409)
+        self.assertEqual(save('kabeer','owner').status_code,200)
+        self.assertEqual(sign_in('kabeer','wrong').status_code,401)
+        self.assertEqual(sign_in('nobody').status_code,401)
+        admin={'X-Admin-Key':sign_in('kabeer').json()['key']}
+        # An owner sign-in can do owner work and is recorded by name.
+        self.assertEqual(client.get('/admin/overview',headers=admin).json()['role'],'owner')
+        self.assertEqual(save('desk','operator',headers=admin).status_code,200)
+        audit=client.get('/admin/accounts',headers=admin).json()
+        self.assertIn('kabeer · set sign-in operator desk',[a['actor']+' · '+a['action'] for a in audit['audit']])
+        self.assertEqual({(l['name'],l['role']) for l in audit['logins']},{('kabeer','owner'),('desk','operator')})
+        # An operator sign-in keeps operator limits.
+        desk={'X-Admin-Key':sign_in('desk').json()['key']}
+        self.assertEqual(client.get('/admin/inbox',headers=desk).status_code,200)
+        self.assertEqual(client.get('/admin/accounts',headers=desk).status_code,401)
+        self.assertEqual(save('x','owner',headers=desk).status_code,401)
+        viewer={'X-Admin-Key':sign_in('desk').json()['key']}
+        save('desk','viewer')
+        # Changing a role or password ends existing sessions.
+        self.assertEqual(client.get('/admin/inbox',headers=viewer).status_code,401)
+        viewer={'X-Admin-Key':sign_in('desk').json()['key']}
+        self.assertTrue(client.get('/admin/overview',headers=viewer).json()['viewer'])
+        self.assertEqual(client.get('/admin/inbox',headers=viewer).status_code,403)
+        # Names cannot be shared with staff keys.
+        self.assertEqual(client.post('/admin/accounts',headers=owner,json=dict(role='operator',name='desk')).status_code,409)
+        issue('viewer','screen')
+        self.assertEqual(save('screen','viewer').status_code,409)
+        # Five wrong passwords lock the name, even for the right password, until the owner resets it.
+        for _ in range(5):
+            self.assertEqual(sign_in('desk','wrong').status_code,401)
+        self.assertEqual(sign_in('desk').status_code,429)
+        save('desk','viewer')
+        viewer={'X-Admin-Key':sign_in('desk').json()['key']}
+        self.assertEqual(client.get('/admin/overview',headers=viewer).status_code,200)
+        # Sign out and revocation end sessions.
+        client.post('/admin/logout',headers=admin)
+        self.assertEqual(client.get('/admin/overview',headers=admin).status_code,401)
+        self.assertEqual(client.delete('/admin/accounts/login/desk',headers=owner).status_code,200)
+        self.assertEqual(client.get('/admin/overview',headers=viewer).status_code,401)
+        self.assertEqual(sign_in('desk').status_code,401)

@@ -1,11 +1,10 @@
 # GET.WA changelog
 
-## Unreleased
-- Moved CI verification from a self-hosted runner to GitHub-hosted Ubuntu runners using the preinstalled Android SDK.
+## 0.5.1 — 2026-12-21
+- Fixed the Android versionCode assignment that stopped Gradle from configuring debug and signed builds, including owner build actions run by the host manager.
+- Moved CI verification to GitHub-hosted Ubuntu runners with the preinstalled Android SDK, ran it on pull requests targeting main and enabled the Gradle dependency cache.
 - Documented the CI workflow and the linked connector tests in the README.
-- Fixed the Android versionCode assignment that stopped Gradle from configuring the debug build.
-- Run CI verification on pull requests targeting main.
-- Enabled the Gradle dependency cache in CI to reduce Maven Central downloads and rate-limit failures.
+- No server, schema or linked connector changes. Updating from 0.5.0 needs no migration.
 
 ## 0.5.0 — 2026-12-18
 - Added optional linked-device inbox sync for one authorized WhatsApp Business number on macOS.
